@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .collect import InventoryEntry, human_duration
+from .collect import InventoryEntry, detect_platform, human_duration
 from .discover import arp_mac, investigate, oui_vendor
 from .snmp import SnmpClient, SnmpError, SnmpTimeout
 
@@ -104,8 +104,14 @@ class WhereResult:
     simulated: bool = False
 
 
-def read_fdb(client):
-    """{MAC digits: (bridge_port, vlan_id, status)} from Q-BRIDGE, then BRIDGE."""
+def read_fdb(client, vendor_fdb_oid=""):
+    """{MAC digits: (bridge_port, vlan_id, status)} from Q-BRIDGE, then BRIDGE.
+
+    Order matters on the two platforms he runs. ArubaOS-CX and IOS-XE answer
+    Q-BRIDGE first; ArubaOS-Switch (ProCurve 2530/2930/3810) often answers only
+    plain dot1dTpFdbTable. Both are tried either way, and a vendor table can be
+    named with vendor_fdb_oid for firmware that exposes neither.
+    """
     table = {}
     try:
         ports = client.walk_column(DOT1Q_TP_FDB_PORT, as_int=True)
@@ -137,6 +143,22 @@ def read_fdb(client):
         if not mac:
             continue
         table[mac] = (str(bridge_port), "", FDB_STATUS.get(statuses.get(suffix, 0), ""))
+    if table:
+        return table, "BRIDGE dot1dTpFdbTable"
+
+    if vendor_fdb_oid:
+        # Last resort, for firmware that exposes neither standard table. The
+        # OID is supplied by the engineer, never guessed by this tool.
+        try:
+            vendor = client.walk_column(vendor_fdb_oid, as_int=True)
+        except SnmpError:
+            vendor = {}
+        for suffix, bridge_port in vendor.items():
+            mac = mac_from_oid_suffix(suffix)
+            if mac:
+                table[mac] = (str(bridge_port), "", "learned")
+        if table:
+            return table, "vendor table %s" % vendor_fdb_oid
     return table, "BRIDGE dot1dTpFdbTable"
 
 
@@ -163,12 +185,13 @@ def port_pvids(client):
     return {str(port): str(pvid) for port, pvid in column.items()}
 
 
-def ask_switch(entry, mac, timeout=2.0, retries=1):
+def ask_switch(entry, mac, timeout=2.0, retries=1, vendor_fdb_oid=""):
     """Does this switch know where the MAC is? Never raises."""
-    answer = PortAnswer(switch=entry.name, host=entry.host, vendor=entry.vendor, mac=mac)
+    answer = PortAnswer(switch=entry.name, host=entry.host,
+                        vendor=getattr(entry, "platform", "") or entry.vendor, mac=mac)
     client = SnmpClient(entry.host, entry.community, entry.port, timeout=timeout, retries=retries)
     try:
-        table, source = read_fdb(client)
+        table, source = read_fdb(client, vendor_fdb_oid)
         answer.source = source
         if not table:
             answer.readable = False
@@ -240,7 +263,7 @@ def router_arp_mac(router_ip, target_ip, community="public", port=161, timeout=2
 
 
 def where(ip, entries, router=None, router_community="public", mac_override="", timeout=2.0,
-          retries=1, port_timeout=0.6, simulate=False, identify_device=True):
+          retries=1, port_timeout=0.6, simulate=False, identify_device=True, vendor_fdb_oid=""):
     """Resolve an IP to switch, port and VLAN, with the evidence."""
     result = WhereResult(ip=ip, simulated=simulate)
 
@@ -296,7 +319,8 @@ def where(ip, entries, router=None, router_community="public", mac_override="", 
 
     digits = mac_digits(result.mac)
     for entry in entries:
-        answer = ask_switch(entry, digits, timeout=timeout, retries=retries)
+        answer = ask_switch(entry, digits, timeout=timeout, retries=retries,
+                            vendor_fdb_oid=vendor_fdb_oid)
         result.checked.append(answer)
         if not answer.readable:
             result.errors.append("%s: %s" % (entry.name, answer.error))
@@ -319,3 +343,65 @@ def where(ip, entries, router=None, router_community="public", mac_override="", 
             % (result.mac, len(readable))
         )
     return result
+
+
+@dataclass
+class PreflightRow:
+    name: str
+    host: str
+    platform: str = ""
+    platform_detected: str = ""
+    platform_source: str = ""
+    reachable: bool = False
+    fdb_table: str = ""
+    fdb_readable: bool = False
+    error: str = ""
+    verdict: str = ""
+
+    @property
+    def platform_label(self):
+        if self.platform_detected and self.platform_detected != self.platform:
+            return "%s (detected %s)" % (self.platform or "auto", self.platform_detected)
+        return self.platform_detected or self.platform or "unknown"
+
+
+def preflight_switch(entry, timeout=2.0, retries=1, vendor_fdb_oid=""):
+    """Can I reach this switch, and can I read the tables the tool needs?"""
+    row = PreflightRow(name=entry.name, host=entry.host, platform=entry.platform)
+    client = SnmpClient(entry.host, entry.community, entry.port, timeout=timeout, retries=retries)
+    try:
+        scalars = client.get(["1.3.6.1.2.1.1.1.0", "1.3.6.1.2.1.1.5.0"])
+        descr = str(scalars[0][2] or "")
+        row.reachable = True
+        detected, source = detect_platform(descr)
+        row.platform_detected = detected
+        row.platform_source = source
+        table, source_name = read_fdb(client, vendor_fdb_oid)
+        row.fdb_table = source_name
+        row.fdb_readable = bool(table)
+        if row.fdb_readable:
+            row.verdict = "OK"
+        else:
+            row.verdict = "WARN"
+            row.error = "SNMP answers, but no forwarding table came back"
+        return row
+    except SnmpTimeout as exc:
+        row.error = str(exc)
+        row.verdict = "FAIL"
+        return row
+    except SnmpError as exc:
+        row.error = str(exc)
+        row.verdict = "FAIL"
+        return row
+    finally:
+        client.close()
+
+
+def preflight(entries, timeout=2.0, retries=1, vendor_fdb_oid="", jobs=8):
+    from concurrent.futures import ThreadPoolExecutor
+
+    workers = max(1, min(int(jobs or 1), len(entries)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(
+            lambda entry: preflight_switch(entry, timeout, retries, vendor_fdb_oid), entries
+        ))
