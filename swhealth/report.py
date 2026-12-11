@@ -457,6 +457,45 @@ def _wrap(text, width):
     return lines
 
 
+def render_preflight(rows, inventory="inventory.csv", color=False):
+    """One short line per switch: can the tool reach it and read its tables."""
+    color = bool(color)
+    lines = []
+    lines.append(_paint("Preflight - %d switch(es) from %s" % (len(rows), inventory), BOLD, color))
+    lines.append("%s   SNMP v2c read-only" % _stamp(datetime.now()))
+    lines.append("")
+    ok = warn = fail = 0
+    for row in rows:
+        if row.verdict == "OK":
+            ok += 1
+            tag = _paint("OK  ", GREEN, color)
+        elif row.verdict == "WARN":
+            warn += 1
+            tag = _paint("WARN", YELLOW, color)
+        else:
+            fail += 1
+            tag = _paint("FAIL", RED, color)
+        detail = row.fdb_table if row.verdict == "OK" else (row.error or "")
+        lines.append(
+            "  %s  %-14s %-16s %-30s %s"
+            % (tag, row.name, row.host, row.platform_label, detail)
+        )
+    lines.append("")
+    lines.append(
+        "%d OK, %d warning, %d failed"
+        % (ok, warn, fail)
+    )
+    if fail:
+        lines.append("")
+        lines.append("A failed switch cannot be read: check the community string, whether the")
+        lines.append("switch allows SNMP from this laptop, and that it is up. A wrong community")
+        lines.append("looks exactly like a dead switch.")
+    if warn:
+        lines.append("A warning means SNMP answers but the forwarding table did not, so `where`")
+        lines.append("cannot find ports on that switch.")
+    return "\n".join(lines).rstrip() + "\n"
+
+
 CSV_COLUMNS = [
     "switch",
     "host",
