@@ -30,6 +30,23 @@ OIDS = {
     "ifAlias": "1.3.6.1.2.1.31.1.1.1.18",
 }
 
+# ENTITY-MIB, for the chassis model and serial number.
+ENTITY_OIDS = {
+    "descr": "1.3.6.1.2.1.47.1.1.1.1.2",
+    "class": "1.3.6.1.2.1.47.1.1.1.1.5",
+    "contained": "1.3.6.1.2.1.47.1.1.1.1.4",
+    "name": "1.3.6.1.2.1.47.1.1.1.1.7",
+    "hardware": "1.3.6.1.2.1.47.1.1.1.1.8",
+    "software": "1.3.6.1.2.1.47.1.1.1.1.10",
+    "serial": "1.3.6.1.2.1.47.1.1.1.1.11",
+    "mfg": "1.3.6.1.2.1.47.1.1.1.1.12",
+    "model": "1.3.6.1.2.1.47.1.1.1.1.13",
+    "is_fru": "1.3.6.1.2.1.47.1.1.1.1.16",
+}
+
+ENTITY_CLASS_CHASSIS = 3
+NOT_REPORTED = "not reported"
+
 ADMIN_STATUS = {1: "up", 2: "down", 3: "testing"}
 OPER_STATUS = {
     1: "up",
@@ -517,4 +534,212 @@ def run_checks(entries, timeout=2.0, retries=1, reboot_hours=24.0, sample_second
         retries=retries,
         jobs=workers,
         simulated=simulated,
-                )
+    )
+
+
+@dataclass
+class DeviceInfo:
+    """Everything about one device, for the lookup command."""
+
+    name: str
+    host: str
+    port_number: int = 161
+    community: str = "public"
+    reachable: bool = False
+    error: str = ""
+    sys_name: str = ""
+    sys_descr: str = ""
+    sys_location: str = ""
+    uptime_seconds: float = 0.0
+    rebooted: bool = False
+    vendor: str = ""
+    vendor_source: str = ""
+    model: str = NOT_REPORTED
+    model_source: str = ""
+    serial: str = NOT_REPORTED
+    serial_source: str = ""
+    hardware_rev: str = ""
+    software_rev: str = ""
+    entity_entries: int = 0
+    ports: list = field(default_factory=list)
+    sample_seconds: float = 0.0
+    elapsed: float = 0.0
+    notes: list = field(default_factory=list)
+    # Filled in by discover.investigate: the layers that do not need SNMP.
+    alive: object = None
+    alive_detail: str = ""
+    open_ports: list = field(default_factory=list)
+    http: dict = field(default_factory=dict)
+    mac: str = ""
+    mac_detail: str = ""
+    mac_vendor: str = ""
+    mac_prefix: str = ""
+    verdict: dict = field(default_factory=dict)
+    simulated: bool = False
+
+    @property
+    def address(self) -> str:
+        if self.port_number and self.port_number != 161:
+            return "%s:%d" % (self.host, self.port_number)
+        return self.host
+
+    @property
+    def physical_ports(self):
+        return [port for port in self.ports if port.physical]
+
+    @property
+    def up_ports(self):
+        return [port for port in self.physical_ports if port.state == "up"]
+
+    @property
+    def link_down_ports(self):
+        return [port for port in self.physical_ports if port.state == "link down"]
+
+    @property
+    def error_ports(self):
+        return [port for port in self.ports if port.total_errors or port.errors_in_sample]
+
+
+def detect_vendor(sys_descr):
+    """Return (vendor, where it came from) from the device's own description."""
+    text = (sys_descr or "").lower()
+    if "cisco" in text or "ios software" in text:
+        return "cisco", "sysDescr"
+    if "aruba" in text:
+        return "aruba", "sysDescr"
+    if "procurve" in text or "hp " in text:
+        return "aruba", "sysDescr"
+    return "", ""
+
+
+def read_entity(client):
+    """Read the ENTITY-MIB physical table. Returns [] when the device has none."""
+    descr = _safe_walk(client, ENTITY_OIDS["descr"])
+    serials = _safe_walk(client, ENTITY_OIDS["serial"])
+    models = _safe_walk(client, ENTITY_OIDS["model"])
+    classes = _safe_walk(client, ENTITY_OIDS["class"], as_int=True)
+    contained = _safe_walk(client, ENTITY_OIDS["contained"], as_int=True)
+    names = _safe_walk(client, ENTITY_OIDS["name"])
+    hardware = _safe_walk(client, ENTITY_OIDS["hardware"])
+    software = _safe_walk(client, ENTITY_OIDS["software"])
+    mfg = _safe_walk(client, ENTITY_OIDS["mfg"])
+
+    indexes = set(serials) | set(models) | set(classes) | set(descr)
+    entries = []
+    for index in sorted(indexes, key=_index_number):
+        entries.append(
+            {
+                "index": index,
+                "class": classes.get(index, 0),
+                "contained": contained.get(index, 0),
+                "name": _text(names.get(index)),
+                "descr": _text(descr.get(index)),
+                "serial": _text(serials.get(index)),
+                "model": _text(models.get(index)),
+                "hardware": _text(hardware.get(index)),
+                "software": _text(software.get(index)),
+                "mfg": _text(mfg.get(index)),
+            }
+        )
+    return entries
+
+
+def pick_chassis(entries):
+    """The chassis entry, not the first serial number in the table.
+
+    A switch reports its power supplies and line cards in the same table with
+    their own serials, so picking entry 1 blindly can hand back a PSU serial.
+    """
+    if not entries:
+        return None
+    chassis = [entry for entry in entries if entry["class"] == ENTITY_CLASS_CHASSIS]
+    if chassis:
+        chassis.sort(key=lambda entry: (entry["contained"] != 0, _index_number(entry["index"])))
+        return chassis[0]
+    with_serial = [entry for entry in entries if entry["serial"]]
+    if with_serial:
+        return with_serial[0]
+    return entries[0]
+
+
+def lookup_device(entry, timeout=2.0, retries=1, reboot_hours=24.0, sample_seconds=0.0):
+    """Everything about one device: scalars, ENTITY-MIB model and serial, ports."""
+    result = poll_switch(
+        entry,
+        timeout=timeout,
+        retries=retries,
+        reboot_hours=reboot_hours,
+        sample_seconds=sample_seconds,
+    )
+    info = DeviceInfo(
+        name=result.name,
+        host=result.host,
+        port_number=result.port_number,
+        community=result.community,
+        reachable=result.reachable,
+        error=result.error,
+        sys_name=result.sys_name,
+        sys_descr=result.sys_descr,
+        sys_location=result.sys_location,
+        uptime_seconds=result.uptime_seconds,
+        rebooted=result.rebooted,
+        ports=result.ports,
+        sample_seconds=sample_seconds,
+        elapsed=result.elapsed,
+        notes=list(result.notes),
+    )
+    vendor, source = detect_vendor(result.sys_descr)
+    info.vendor, info.vendor_source = (vendor, source) if vendor else (entry.vendor, "the command line")
+
+    if not result.reachable:
+        info.model_source = NOT_REPORTED
+        info.serial_source = NOT_REPORTED
+        return info
+
+    client = SnmpClient(
+        host=entry.host,
+        community=entry.community,
+        port=entry.port,
+        timeout=timeout,
+        retries=retries,
+    )
+    try:
+        entries = read_entity(client)
+    except SnmpError:
+        entries = []
+    finally:
+        client.close()
+    info.entity_entries = len(entries)
+
+    chassis = pick_chassis(entries)
+    if chassis and chassis["serial"]:
+        info.serial = chassis["serial"]
+        info.serial_source = "ENTITY-MIB entPhysicalSerialNum"
+    else:
+        info.serial = NOT_REPORTED
+        info.serial_source = NOT_REPORTED
+        if not entries:
+            info.notes.append("this device does not answer for the ENTITY-MIB physical table")
+
+    if chassis and chassis["model"]:
+        info.model = chassis["model"]
+        info.model_source = "ENTITY-MIB entPhysicalModelName"
+    else:
+        from_descr = SwitchResult(
+            name=result.name,
+            host=result.host,
+            port_number=result.port_number,
+            vendor=result.vendor,
+            sys_descr=result.sys_descr,
+        ).model
+        if from_descr:
+            info.model = from_descr
+            info.model_source = "sysDescr"
+        else:
+            info.model = NOT_REPORTED
+            info.model_source = NOT_REPORTED
+
+    if chassis:
+        info.hardware_rev = chassis["hardware"]
+        info.software_rev = chassis["software"]
+    return info
