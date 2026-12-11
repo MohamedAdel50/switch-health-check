@@ -76,7 +76,23 @@ IF_TYPE_NAMES = {
 # on one of these is a real fault; a VLAN or loopback going down is not.
 PHYSICAL_IF_TYPES = {6, 62, 71, 117, 161}
 
-VENDORS = ("cisco", "aruba")
+# Platforms he actually runs. The inventory column is `platform`; the older
+# `vendor` column still works, and "aruba" means ArubaOS-Switch.
+PLATFORMS = ("cisco", "aruba-procurve", "aruba-cx")
+PLATFORM_ALIASES = {
+    "cisco": "cisco",
+    "ios": "cisco",
+    "ios-xe": "cisco",
+    "aruba": "aruba-procurve",
+    "aruba-procurve": "aruba-procurve",
+    "procurve": "aruba-procurve",
+    "hp": "aruba-procurve",
+    "arubaos-switch": "aruba-procurve",
+    "aruba-cx": "aruba-cx",
+    "arubaos-cx": "aruba-cx",
+    "cx": "aruba-cx",
+}
+VENDORS = ("cisco", "aruba")  # kept for older inventories
 
 
 def human_duration(seconds) -> str:
@@ -100,17 +116,42 @@ def human_duration(seconds) -> str:
 class InventoryEntry:
     name: str
     host: str
-    vendor: str = "cisco"
+    platform: str = ""
     community: str = "public"
     port: int = 161
 
     def __post_init__(self):
-        self.vendor = (self.vendor or "").strip().lower()
+        self.platform = normalise_platform(self.platform)
         self.port = int(self.port or 161)
+        self.vendor = self.platform or "cisco"
         if not self.name:
             raise ValueError("every inventory row needs a name")
         if not self.host:
             raise ValueError("inventory row %r has no host" % self.name)
+
+
+def normalise_platform(value):
+    """Accept cisco / aruba-procurve / aruba-cx, older vendor words, or blank."""
+    text = (value or "").strip().lower().replace("_", "-").replace(" ", "-")
+    if not text:
+        return ""
+    return PLATFORM_ALIASES.get(text, "")
+
+
+def detect_platform(sys_descr):
+    """Work out the platform from what the device says about itself."""
+    text = (sys_descr or "").lower()
+    if "arubaos-cx" in text or "aruba cx" in text or "arubaos-cx" in text:
+        return "aruba-cx", "sysDescr says ArubaOS-CX"
+    if "ios-xe" in text or "ios xe" in text:
+        return "cisco", "sysDescr says IOS-XE"
+    if "cisco ios" in text or "ios software" in text:
+        return "cisco", "sysDescr says Cisco IOS"
+    if "procurve" in text or "arubaos-switch" in text or "hp " in text:
+        return "aruba-procurve", "sysDescr says ArubaOS-Switch (ProCurve)"
+    if "aruba" in text:
+        return "aruba-procurve", "sysDescr says Aruba"
+    return "", ""
 
 
 def load_inventory(path):
@@ -135,12 +176,13 @@ def load_inventory(path):
         host = clean.get("host", "")
         if not name or not host:
             continue
-        vendor = clean.get("vendor", "") or "cisco"
-        if vendor not in VENDORS:
+        raw_platform = clean.get("platform", "") or clean.get("vendor", "")
+        if raw_platform and not normalise_platform(raw_platform):
             raise ValueError(
-                "row %d (%s): vendor %r is not one of %s"
-                % (number, name, vendor, ", ".join(VENDORS))
+                "row %d (%s): platform %r is not one of %s (leave it blank to auto-detect)"
+                % (number, name, raw_platform, ", ".join(PLATFORMS))
             )
+        platform = normalise_platform(raw_platform)
         try:
             port = int(clean.get("port") or 161)
         except ValueError:
@@ -153,7 +195,7 @@ def load_inventory(path):
             InventoryEntry(
                 name=name,
                 host=host,
-                vendor=vendor,
+                platform=platform,
                 community=clean.get("community") or "public",
                 port=port,
             )
@@ -231,6 +273,9 @@ class SwitchResult:
     port_number: int
     vendor: str
     community: str = "public"
+    platform: str = ""
+    platform_detected: str = ""
+    platform_source: str = ""
     reachable: bool = False
     error: str = ""
     sys_name: str = ""
@@ -327,6 +372,7 @@ def poll_switch(entry, timeout=2.0, retries=1, reboot_hours=24.0, sample_seconds
         port_number=entry.port,
         vendor=entry.vendor,
         community=entry.community,
+        platform=entry.platform,
         sample_seconds=sample_seconds,
     )
     started = time.monotonic()
@@ -348,6 +394,13 @@ def poll_switch(entry, timeout=2.0, retries=1, reboot_hours=24.0, sample_seconds
         ticks = values.get(OIDS["sysUpTime"])
         if isinstance(ticks, int):
             result.uptime_seconds = ticks / 100.0
+        detected, source = detect_platform(result.sys_descr)
+        result.platform_detected = detected
+        result.platform_source = source
+        if not result.platform and detected:
+            result.platform = detected
+        if result.platform:
+            result.vendor = result.platform
         result.reachable = True
     except SnmpTimeout as exc:
         result.error = str(exc)
