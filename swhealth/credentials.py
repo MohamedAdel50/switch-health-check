@@ -136,8 +136,17 @@ def git_tracked(path: Path) -> bool:
     return result.returncode == 0
 
 
+def is_example_file(path: Path) -> bool:
+    """credentials.example.json is meant to be committed: it holds placeholders."""
+    return ".example." in path.name or path.name.endswith(".example")
+
+
 def assert_not_committed(path: Path):
     """Refuse to use a credentials file that git is tracking."""
+    if is_example_file(path):
+        # The example is in the repository on purpose and carries no real
+        # passphrase. assert_usable still refuses its placeholders.
+        return
     if not path.exists():
         return
     if git_tracked(path):
