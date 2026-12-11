@@ -923,6 +923,22 @@ class CredentialSafetyTests(unittest.TestCase):
             assert_usable(table["CORE-SW1"], "CORE-SW1")
         self.assertIn("placeholder", str(caught.exception))
 
+    def test_the_example_file_is_allowed_even_though_git_tracks_it(self):
+        # CI checks out the repository, so the example file is tracked there.
+        # It must still load; only its placeholders stop a real run.
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory)
+        path = os.path.join(directory, "credentials.example.json")
+        shutil.copy(os.path.join(self.root, "credentials.example.json"), path)
+        subprocess.run(["git", "init", "-q"], cwd=directory, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["git", "add", "credentials.example.json"], cwd=directory, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        table = load_credentials(path)
+        self.assertIn("CORE-SW1", table)
+        with self.assertRaises(CredentialError):
+            assert_usable(table["CORE-SW1"], "CORE-SW1")
+
     def test_a_credentials_file_that_git_tracks_is_refused(self):
         directory = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, directory)
