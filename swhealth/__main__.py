@@ -6,9 +6,16 @@ import argparse
 import sys
 
 from .collect import InventoryEntry, load_inventory, run_checks
-from .report import render_console, render_lookup, render_where, write_csv, write_html
+from .report import (
+    render_console,
+    render_lookup,
+    render_preflight,
+    render_where,
+    write_csv,
+    write_html,
+)
 from .discover import investigate
-from .trace import where
+from .trace import preflight, where
 from .simulator import LookupLab, default_lab
 
 
@@ -64,7 +71,13 @@ def build_lookup_parser():
     parser.add_argument("ip", help="address of the device, or a simulated device name with --simulate")
     parser.add_argument("--community", default="public", help="SNMP read-only community (default public)")
     parser.add_argument("--port", type=int, default=161, help="SNMP port (default 161)")
-    parser.add_argument("--vendor", default="cisco", help="vendor to assume when sysDescr does not say (cisco or aruba)")
+    parser.add_argument(
+        "--platform",
+        "--vendor",
+        dest="vendor",
+        default="",
+        help="platform to assume when sysDescr does not say: cisco, aruba-procurve or aruba-cx",
+    )
     parser.add_argument("--timeout", type=float, default=2.0, help="seconds to wait for each reply (default 2)")
     parser.add_argument("--retries", type=int, default=1, help="retries per request (default 1)")
     parser.add_argument(
@@ -89,7 +102,7 @@ def run_lookup(argv):
     entry = InventoryEntry(
         name=args.ip,
         host=args.ip,
-        vendor=args.vendor,
+        platform=args.vendor,
         community=args.community,
         port=args.port,
     )
@@ -120,7 +133,7 @@ def run_lookup(argv):
                     return 2
                 target = lab.targets[args.ip]
                 entry = InventoryEntry(
-                    name=args.ip, host=target["host"], vendor=args.vendor,
+                    name=args.ip, host=target["host"], platform=args.vendor,
                     community=args.community, port=args.port,
                 )
                 info = investigate(
@@ -161,8 +174,56 @@ def build_where_parser():
     parser.add_argument("--timeout", type=float, default=2.0, help="seconds per SNMP reply (default 2)")
     parser.add_argument("--retries", type=int, default=1, help="retries per request (default 1)")
     parser.add_argument("--simulate", action="store_true", help="use the built-in fake network")
+    parser.add_argument(
+        "--vendor-fdb-oid",
+        default="",
+        help="vendor forwarding-table OID to try when the standard tables come back empty",
+    )
     parser.add_argument("--no-color", action="store_true", help="plain text output")
     return parser
+
+
+def build_preflight_parser():
+    parser = argparse.ArgumentParser(
+        prog="swhealth preflight",
+        description="Check every switch in the inventory: reachable, SNMP readable, tables readable.",
+    )
+    parser.add_argument("--inventory", default="inventory.csv", help="switch list (default inventory.csv)")
+    parser.add_argument("--timeout", type=float, default=2.0, help="seconds per SNMP reply (default 2)")
+    parser.add_argument("--retries", type=int, default=1, help="retries per request (default 1)")
+    parser.add_argument("--jobs", type=int, default=8, help="switches checked at once (default 8)")
+    parser.add_argument(
+        "--vendor-fdb-oid",
+        default="",
+        help="vendor forwarding-table OID to try when the standard tables come back empty",
+    )
+    parser.add_argument("--simulate", action="store_true", help="use the built-in fake network")
+    parser.add_argument("--no-color", action="store_true", help="plain text output")
+    return parser
+
+
+def run_preflight(argv):
+    args = build_preflight_parser().parse_args(argv)
+    if args.simulate:
+        network = default_lab()
+        with network:
+            entries = [InventoryEntry(**row) for row in network.entries()]
+            rows = preflight(entries, timeout=0.4, retries=0, jobs=args.jobs)
+        label = "the built-in simulator"
+    else:
+        try:
+            entries = load_inventory(args.inventory)
+        except (ValueError, OSError) as exc:
+            print("error: %s" % exc, file=sys.stderr)
+            return 2
+        rows = preflight(
+            entries, timeout=args.timeout, retries=args.retries,
+            vendor_fdb_oid=args.vendor_fdb_oid, jobs=args.jobs,
+        )
+        label = args.inventory
+    use_color = not args.no_color and sys.stdout.isatty()
+    print(render_preflight(rows, inventory=label, color=use_color), end="")
+    return 0 if all(row.verdict == "OK" for row in rows) else 1
 
 
 def run_where(argv):
@@ -213,6 +274,7 @@ def run_where(argv):
             router=args.router or None,
             router_community=args.router_community,
             timeout=args.timeout, retries=args.retries,
+            vendor_fdb_oid=args.vendor_fdb_oid,
         )
 
     use_color = not args.no_color and sys.stdout.isatty()
@@ -226,6 +288,8 @@ def main(argv=None):
         return run_lookup(argv[1:])
     if argv and argv[0] == "where":
         return run_where(argv[1:])
+    if argv and argv[0] == "preflight":
+        return run_preflight(argv[1:])
     args = build_parser().parse_args(argv)
     try:
         if args.simulate:
