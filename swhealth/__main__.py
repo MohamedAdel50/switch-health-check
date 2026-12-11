@@ -6,8 +6,9 @@ import argparse
 import sys
 
 from .collect import InventoryEntry, load_inventory, run_checks
-from .report import render_console, render_lookup, write_csv, write_html
+from .report import render_console, render_lookup, render_where, write_csv, write_html
 from .discover import investigate
+from .trace import where
 from .simulator import LookupLab, default_lab
 
 
@@ -144,10 +145,87 @@ def run_lookup(argv):
     return 0 if (info.reachable or info.open_ports or info.alive) else 1
 
 
+def build_where_parser():
+    parser = argparse.ArgumentParser(
+        prog="swhealth where",
+        description=(
+            "Answer one question: which switch port and which VLAN is this IP on, "
+            "and what is the device."
+        ),
+    )
+    parser.add_argument("ip", help="the address to trace, or a simulated device name with --simulate")
+    parser.add_argument("--inventory", default="inventory.csv", help="switch list (default inventory.csv)")
+    parser.add_argument("--router", default="", help="router IP to read the ARP table from, for another subnet")
+    parser.add_argument("--router-community", default="public", help="SNMP community for the router")
+    parser.add_argument("--community", default="public", help="SNMP community for the target device")
+    parser.add_argument("--timeout", type=float, default=2.0, help="seconds per SNMP reply (default 2)")
+    parser.add_argument("--retries", type=int, default=1, help="retries per request (default 1)")
+    parser.add_argument("--simulate", action="store_true", help="use the built-in fake network")
+    parser.add_argument("--no-color", action="store_true", help="plain text output")
+    return parser
+
+
+def run_where(argv):
+    args = build_where_parser().parse_args(argv)
+    simulated = False
+    if args.simulate:
+        network = default_lab()
+        lab = LookupLab()
+        names = [switch.name for switch in network.switches] + lab.names()
+        with network, lab:
+            if args.ip in lab.targets:
+                target = lab.targets[args.ip]
+                identity = investigate(
+                    InventoryEntry(name=args.ip, host=target["host"]),
+                    timeout=0.4, retries=0, port_map=target["port_map"], simulate=True,
+                )
+                entries = [InventoryEntry(**row) for row in network.entries()]
+                result = where(
+                    "10.6.120.156", entries, mac_override="4419B61A2B3C",
+                    timeout=0.5, retries=0, simulate=True, identify_device=False,
+                )
+                result.identity = identity
+                result.ip = args.ip
+            elif any(switch.name.lower() == args.ip.lower() for switch in network.switches):
+                entries = [InventoryEntry(**row) for row in network.entries()]
+                target = [switch for switch in network.switches if switch.name.lower() == args.ip.lower()][0]
+                result = where(
+                    args.ip, entries, mac_override="001B78ABCDEF", timeout=0.5, retries=0,
+                    simulate=True, identify_device=False,
+                )
+                result.identity = investigate(
+                    InventoryEntry(**[row for row in network.entries() if row["name"] == target.name][0]),
+                    timeout=0.4, retries=0, simulate=True,
+                )
+            else:
+                print("error: no simulated device called %r. Try one of: %s"
+                      % (args.ip, ", ".join(names)), file=sys.stderr)
+                return 2
+        simulated = True
+    else:
+        try:
+            entries = load_inventory(args.inventory)
+        except (ValueError, OSError) as exc:
+            print("error: %s" % exc, file=sys.stderr)
+            return 2
+        result = where(
+            args.ip, entries,
+            router=args.router or None,
+            router_community=args.router_community,
+            timeout=args.timeout, retries=args.retries,
+        )
+
+    use_color = not args.no_color and sys.stdout.isatty()
+    print(render_where(result, color=use_color), end="")
+    return 0 if result.answer is not None else 1
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "lookup":
         return run_lookup(argv[1:])
+    if argv and argv[0] == "where":
+        return run_where(argv[1:])
     args = build_parser().parse_args(argv)
     try:
         if args.simulate:
