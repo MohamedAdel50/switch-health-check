@@ -219,6 +219,142 @@ def _switch_block(switch, color):
     return lines
 
 
+def render_lookup(info, color=False, simulated=False):
+    """Everything known about one address, ending in one conclusion line."""
+    color = bool(color)
+    simulated = simulated or bool(getattr(info, "simulated", False))
+    lines = []
+    lines.append(_paint("Device lookup - %s  %s" % (info.name, info.address), BOLD, color))
+    lines.append("%s   SNMP v2c read-only   short TCP timeouts" % _stamp(datetime.now()))
+    if simulated:
+        lines.append(
+            _paint(
+                "SIMULATOR RUN - this device is fake and its ports are simulated on this machine",
+                YELLOW,
+                color,
+            )
+        )
+    lines.append("")
+
+    def field(label, value, note=""):
+        row = "  %-13s %s" % (label, value if value else "-")
+        if note:
+            row = "%-58s %s" % (row, note)
+        lines.append(row)
+
+    alive = info.alive
+    alive_text = "yes" if alive is True else "no" if alive is False else "could not tell"
+    field("alive", "%s (%s)" % (alive_text, info.alive_detail or "no detail"))
+    if info.mac:
+        vendor = info.mac_vendor or "vendor unknown"
+        field("MAC", info.mac, "%s (prefix %s) - %s" % (vendor, info.mac_prefix, info.mac_detail))
+    else:
+        field("MAC", "not in the ARP table", info.mac_detail)
+    if info.open_ports:
+        field("open ports", ", ".join(str(port) for port in info.open_ports))
+    else:
+        field("open ports", "none of the usual ones")
+    for port in sorted(info.http):
+        entry = info.http[port]
+        if entry.get("error"):
+            field("http :%d" % port, "no readable page", entry["error"][:60])
+        else:
+            title = entry.get("title") or "no title"
+            field(
+                "http :%d" % port,
+                "HTTP %s" % entry.get("status"),
+                'Server: %s   title "%s"' % (entry.get("server") or "-", title),
+            )
+    field("SNMP", "answered" if info.reachable else "no answer (%s)" % (info.error or "silent"))
+    lines.append("")
+
+    if info.reachable:
+        field("sysName", info.sys_name or "-")
+        field("vendor", info.vendor or "-", info.vendor_source)
+        field("model", info.model, info.model_source)
+        field("serial", info.serial, info.serial_source)
+        field("location", info.sys_location or "not set")
+        field("uptime", human_duration(info.uptime_seconds))
+        if info.hardware_rev:
+            field("hardware rev", info.hardware_rev)
+        if info.software_rev:
+            field("software rev", info.software_rev)
+        if info.rebooted:
+            lines.append(_paint("  ** this device restarted less than a day ago **", YELLOW, color))
+        for note in info.notes:
+            lines.append("  note: %s" % note)
+        if info.sys_descr:
+            descr = info.sys_descr
+            lines.append("  %-13s %s" % ("sysDescr", descr[:96]))
+            while len(descr) > 96:
+                descr = descr[96:]
+                lines.append("  %-13s %s" % ("", descr[:96]))
+        lines.append("")
+
+    if info.ports:
+        lines.append(
+            _paint(
+                "INTERFACES (%d physical, %d up, %d link down, %d with errors)"
+                % (
+                    len(info.physical_ports),
+                    len(info.up_ports),
+                    len(info.link_down_ports),
+                    len(info.error_ports),
+                ),
+                BOLD,
+                color,
+            )
+        )
+        header = "  %-22s %-22s %-6s %-9s %-6s %-14s %-14s %s" % (
+            "PORT", "ALIAS", "ADMIN", "OPER", "SPEED",
+            "ERRORS in/out", "DISCARDS in/out", "STATE",
+        )
+        lines.append(_paint(header, GREY, color))
+        ordered = sorted(
+            info.ports,
+            key=lambda port: (
+                0 if port.state == "link down" else 1 if port.errors_in_sample else 2
+                if port.total_errors else 3 if port.state == "disabled" else 4,
+                port.index,
+            ),
+        )
+        for port in ordered:
+            row = "  %-22s %-22s %-6s %-9s %-6s %-14s %-14s %s" % (
+                port.name[:22],
+                (port.alias or "-")[:22],
+                port.admin,
+                port.oper,
+                port.speed_label,
+                "%d/%d" % (port.in_errors, port.out_errors),
+                "%d/%d" % (port.in_discards, port.out_discards),
+                port.state,
+            )
+            if port.state == "link down" or port.errors_in_sample:
+                row = _paint(row, RED, color)
+            elif port.total_errors:
+                row = _paint(row, YELLOW, color)
+            elif port.state == "disabled":
+                row = _paint(row, GREY, color)
+            lines.append(row)
+        lines.append("")
+
+    verdict = info.verdict or {"type": "unidentified", "confidence": "thin", "reasons": []}
+    good = verdict["type"] != "unidentified"
+    lines.append(_paint("CONCLUSION", BOLD, color))
+    lines.append(
+        _paint(
+            "  %s (%s)" % (verdict["type"], verdict["confidence"]),
+            GREEN if good and verdict["confidence"] == "strong" else YELLOW if good else GREY,
+            color,
+        )
+    )
+    for reason in verdict["reasons"]:
+        lines.append("   - %s" % reason)
+    if not good:
+        lines.append("   nothing here is specific enough to name the device.")
+    return "\n".join(lines).rstrip() + "\n"
+
+
 CSV_COLUMNS = [
     "switch",
     "host",
