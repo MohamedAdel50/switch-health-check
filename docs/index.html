@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Switch health report</title>
+<style>
+:root {
+  --bg: #0a1120; --panel: #111d31; --panel-2: #16243c; --line: #24374f;
+  --text: #e8eef7; --muted: #93a4bd; --good: #22c55e; --warn: #f59e0b;
+  --bad: #ef4444; --accent: #38bdf8;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font-family: "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
+  font-size: 15px; line-height: 1.45; }
+.wrap { max-width: 1100px; margin: 0 auto; padding: 28px 18px 60px; }
+h1 { font-size: 24px; margin: 0 0 4px; }
+h2 { font-size: 17px; margin: 0 0 2px; }
+.meta { color: var(--muted); font-size: 13px; }
+.banner { margin: 16px 0 0; padding: 10px 14px; border-radius: 10px;
+  background: rgba(245,158,11,.12); border: 1px solid rgba(245,158,11,.45);
+  color: #fde68a; font-size: 13px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px; margin: 22px 0; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+.card .n { font-size: 26px; font-weight: 700; }
+.card .l { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.bad .n { color: var(--bad); } .warn .n { color: var(--warn); } .good .n { color: var(--good); }
+section.sw { background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+  padding: 16px 18px; margin: 0 0 16px; }
+.sw-head { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: baseline; }
+.pill { font-size: 11px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line);
+  color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.pill.bad { color: #fecaca; border-color: rgba(239,68,68,.6); background: rgba(239,68,68,.12); }
+.pill.warn { color: #fde68a; border-color: rgba(245,158,11,.6); background: rgba(245,158,11,.12); }
+.pill.good { color: #bbf7d0; border-color: rgba(34,197,94,.5); background: rgba(34,197,94,.1); }
+table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13.5px; }
+th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid rgba(36,55,79,.7); }
+th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase;
+  letter-spacing: .04em; }
+tr.down td { background: rgba(239,68,68,.1); }
+tr.err td { background: rgba(245,158,11,.09); }
+tr.off td { color: var(--muted); }
+td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.empty { color: var(--muted); font-style: italic; margin-top: 10px; }
+footer { color: var(--muted); font-size: 12px; margin-top: 30px; border-top: 1px solid var(--line);
+  padding-top: 14px; }
+</style></head><body><div class="wrap">
+<h1>Switch health report</h1>
+<div class="meta">2026-12-11 20:46 &middot; 4 switch(es) from the built-in simulator &middot; timeout 0.5s, 1 retry</div>
+<div class="banner">Simulated run: every switch in this report is fake. It was produced by the built-in simulator so the report can be seen and checked without touching a real network.</div>
+<div class="cards">
+<div class="card bad"><div class="n">3</div><div class="l">answered</div></div>
+<div class="card bad"><div class="n">1</div><div class="l">no answer</div></div>
+<div class="card bad"><div class="n">1</div><div class="l">ports link down</div></div>
+<div class="card warn"><div class="n">2</div><div class="l">ports with errors</div></div>
+<div class="card good"><div class="n">5</div><div class="l">ports disabled</div></div>
+<div class="card warn"><div class="n">1</div><div class="l">recent reboots</div></div>
+</div>
+<section class="sw">
+<div class="sw-head"><h2>CORE-SW1</h2><span class="pill good">ok</span>
+<span class="meta">127.0.0.1:43415 &middot; cisco</span></div>
+<div class="meta">C2960X &middot; Server room - rack 1 &middot; uptime 45d 3h &middot; 7 of 9 physical ports up</div>
+<table><thead><tr><th>Port</th><th>Alias</th><th>Admin</th><th>State</th><th>Speed</th><th>Errors in / out</th><th>Total</th></tr></thead><tbody>
+<tr class="off"><td>GigabitEthernet1/0/7</td><td>Spare</td><td>down</td><td>disabled</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr class="off"><td>GigabitEthernet1/0/8</td><td>Spare</td><td>down</td><td>disabled</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr><td>GigabitEthernet1/0/1</td><td>Uplink to router</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr><td>GigabitEthernet1/0/2</td><td>Trunk to FLOOR2-SW</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr><td>GigabitEthernet1/0/3</td><td>Trunk to SPA-SW</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr><td>GigabitEthernet1/0/4</td><td>Server - Opera Cloud</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr><td>GigabitEthernet1/0/5</td><td>NVR - CCTV</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr><td>GigabitEthernet1/0/6</td><td>Backup NAS</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr><td>Port-channel1</td><td>Core LAG</td><td>up</td><td>up</td><td>2G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+</tbody></table>
+</section>
+<section class="sw">
+<div class="sw-head"><h2>FLOOR2-SW</h2><span class="pill bad">link down</span>
+<span class="meta">127.0.0.1:49148 &middot; aruba</span></div>
+<div class="meta">J9727A &middot; IDF - floor 2 corridor &middot; uptime 112d 0h &middot; 9 of 12 physical ports up</div>
+<table><thead><tr><th>Port</th><th>Alias</th><th>Admin</th><th>State</th><th>Speed</th><th>Errors in / out</th><th>Total</th></tr></thead><tbody>
+<tr class="down"><td>1/9</td><td>Elevator camera</td><td>up</td><td>link down</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr class="err"><td>1/7</td><td>Meeting room AP</td><td>up</td><td>up</td><td>1G</td><td class="num">1180 / 0 (+60 now)</td><td class="num">60</td></tr>
+<tr class="err"><td>1/11</td><td>Manager PC</td><td>up</td><td>up</td><td>1G</td><td class="num">42 / 0</td><td class="num">42</td></tr>
+<tr class="off"><td>1/5</td><td>Old office PC</td><td>down</td><td>disabled</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr class="off"><td>1/12</td><td>Spare</td><td>down</td><td>disabled</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr><td>1/1</td><td>Reception PC</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr><td>1/2</td><td>Front desk printer</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr><td>1/3</td><td>Lobby AP</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr><td>1/4</td><td>POS terminal</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr><td>1/6</td><td>Housekeeping AP</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr><td>1/8</td><td>Kitchen printer</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr><td>1/10</td><td>Bar AP</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+</tbody></table>
+</section>
+<section class="sw">
+<div class="sw-head"><h2>SPA-SW</h2><span class="pill warn">check</span>
+<span class="meta">127.0.0.1:54382 &middot; aruba</span></div>
+<div class="meta">2930F-48G-PoE+-4SFP+ &middot; Spa - back office &middot; uptime 3m 0s &middot; 3 of 4 physical ports up</div>
+<div class="banner" style="margin-top:10px">Up for only 3m 0s: this switch restarted recently.</div>
+<table><thead><tr><th>Port</th><th>Alias</th><th>Admin</th><th>State</th><th>Speed</th><th>Errors in / out</th><th>Total</th></tr></thead><tbody>
+<tr class="off"><td>1/4</td><td>Spare</td><td>down</td><td>disabled</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr><td>1/1</td><td>Spa reception PC</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr><td>1/2</td><td>Spa AP</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr><td>1/3</td><td>Pool bar AP</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+</tbody></table>
+</section>
+<section class="sw">
+<div class="sw-head"><h2>POOL-SW</h2><span class="pill bad">unreachable</span>
+<span class="meta">127.0.0.1:52782 &middot; cisco</span></div>
+<p class="empty">Did not answer: no answer in 0.5s after 2 tries</p>
+</section>
+<footer>Generated by switch-health-check on 2026-12-11 20:46 in 5.0s. Port counters are totals since the switch last cleared them; only the sample column shows what is happening right now. Built for hotel IT by Eng. Mohamed Adel.</footer>
+</div></body></html>
