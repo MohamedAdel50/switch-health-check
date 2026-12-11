@@ -16,11 +16,27 @@ from __future__ import annotations
 
 import bisect
 import http.server
+import secrets
+import os
+import struct
 import re
 import socket
 import threading
 import time
 
+from .snmpv3 import (
+    AUTH_PROTOCOLS,
+    FLAG_AUTH,
+    FLAG_PRIV,
+    auth_digest,
+    build_message,
+    build_scoped_pdu,
+    cfb_decrypt,
+    cfb_encrypt,
+    localized_keys,
+    parse_message,
+    parse_scoped_pdu,
+)
 from .snmp import (
     PDU_GET,
     PDU_GETBULK,
@@ -133,7 +149,7 @@ class SimulatedSwitch:
         location="IDF - floor 1",
         uptime_seconds=45 * 24 * 3600,
         ports=None,
-        community="public",
+        community=None,
         alive=True,
         advertise_if_name=True,
         advertise_if_alias=True,
@@ -148,6 +164,8 @@ class SimulatedSwitch:
         expose_qbridge=True,
         arp_table=None,
         platform="",
+        v3_users=None,
+        engine_id=None,
     ):
         self.name = name
         self.vendor = vendor
@@ -179,6 +197,25 @@ class SimulatedSwitch:
         self.expose_qbridge = expose_qbridge
         # ipNetToMediaPhysAddress rows, for the router-ARP path: ip -> mac.
         self.arp_table = dict(arp_table or {})
+        # SNMPv3 users: [{"username","auth_protocol","auth_passphrase",
+        #                 "priv_protocol","priv_passphrase"}]
+        if community is None:
+            # Not a real secret: a fresh token per run, so no community string is
+            # ever written into this repository.
+            community = "sim-" + secrets.token_hex(6)
+        self.community = community
+        if not v3_users:
+            # The simulated switches answer SNMPv3 with a per-run random user, so
+            # the v3 code path is exercised without committing a passphrase.
+            v3_users = [{
+                "username": "swhealth-ro",
+                "auth_protocol": "sha256",
+                "auth_passphrase": secrets.token_urlsafe(18),
+                "priv_protocol": "aes128",
+                "priv_passphrase": secrets.token_urlsafe(18),
+            }]
+        self.v3_users = list(v3_users or [])
+        self.engine_id = engine_id or (b"\x80\x00\x1f\x88\x04" + name.encode("utf-8")[:8].ljust(8, b"\x00"))
         self.host = "127.0.0.1"
         self.port = 0
         self.started_at = time.monotonic()
@@ -407,7 +444,10 @@ class _SwitchServer(threading.Thread):
                 # firewalled device looks like to the poller: silence.
                 continue
             try:
-                reply = self.handle(data)
+                if _is_v3(data):
+                    reply = self.handle_v3(data)
+                else:
+                    reply = self.handle(data)
             except Exception as exc:  # pragma: no cover - defensive
                 self.errors.append(exc)
                 continue
@@ -459,6 +499,9 @@ class _SwitchServer(threading.Thread):
             _tag, oid_raw, _inner = read_tlv(varbind, 0)
             oids.append(decode_oid(oid_raw))
 
+        return self._answer(pdu_tag, oids, non_repeaters, max_repetitions, request_id)
+
+    def _answer(self, pdu_tag, oids, non_repeaters, max_repetitions, request_id):
         if pdu_tag == PDU_GETBULK and not self.switch.supports_bulk:
             return self._response(
                 request_id, [(oid, TAG_NO_SUCH_OBJECT, b"") for oid in oids],
@@ -490,6 +533,86 @@ class _SwitchServer(threading.Thread):
                     replies.append((nxt, value_tag, payload))
                     current = nxt
         return self._response(request_id, replies)
+
+
+    # -- SNMPv3 ------------------------------------------------------------
+    def handle_v3(self, data):
+        parsed = parse_message(data)
+        boots, engine_time = 1, int(time.monotonic() - self.switch.started_at)
+        if not parsed["engine_id"]:
+            return self._v3_report(parsed["msg_id"], "1.3.6.1.6.3.15.1.1.4.0", boots, engine_time)
+        user = self._v3_user(parsed["user"])
+        if user is None:
+            return self._v3_report(parsed["msg_id"], "1.3.6.1.6.3.15.1.1.3.0", boots, engine_time)
+
+        auth_key, priv_key = localized_keys(
+            user["auth_passphrase"], self.switch.engine_id,
+            user.get("auth_protocol", "sha256"), user.get("priv_protocol", "aes128"),
+        )
+        if parsed["flags"] & FLAG_AUTH:
+            check = (data[:parsed["auth_offset"]] + b"\x00" * len(parsed["auth"])
+                     + data[parsed["auth_offset"] + len(parsed["auth"]):])
+            expected = auth_digest(auth_key, check, user.get("auth_protocol", "sha256"))
+            if expected != parsed["auth"]:
+                return self._v3_report(parsed["msg_id"], "1.3.6.1.6.3.15.1.1.5.0", boots, engine_time)
+        if parsed["flags"] & FLAG_PRIV:
+            iv = struct.pack(">II", parsed["boots"], parsed["engine_time"]) + parsed["priv"]
+            plain = cfb_decrypt(priv_key, iv, parsed["msg_data"])
+        else:
+            plain = parsed["msg_data"]
+
+        pdu_tag, _status, _index, _varbinds = parse_scoped_pdu(plain)
+        oids, non_repeaters, max_repetitions, request_id = _scoped_request(plain)
+        replies = self._answer_varbinds(pdu_tag, oids, non_repeaters, max_repetitions)
+        scoped = _build_scoped_response(self.switch.engine_id, request_id, replies)
+        return self._v3_wrap(parsed["msg_id"], scoped, user, auth_key, priv_key, boots, engine_time)
+
+    def _answer_varbinds(self, pdu_tag, oids, non_repeaters, max_repetitions):
+        table = self.switch.table()
+        ordered = sorted(table, key=oid_key)
+        keys = [oid_key(oid) for oid in ordered]
+        replies = []
+        if pdu_tag == PDU_GET:
+            for oid in oids:
+                value_tag, payload = table.get(oid, (TAG_NO_SUCH_OBJECT, b""))
+                replies.append((oid, value_tag, payload))
+            return replies
+        for position_index, oid in enumerate(oids):
+            current = oid
+            repetitions = 1 if (pdu_tag == PDU_GETNEXT or position_index < non_repeaters) else max(0, max_repetitions)
+            for _ in range(repetitions):
+                nxt = _next_oid(ordered, keys, current)
+                if nxt is None:
+                    replies.append((current, TAG_END_OF_MIB, b""))
+                    break
+                value_tag, payload = table[nxt]
+                replies.append((nxt, value_tag, payload))
+                current = nxt
+        return replies
+
+    def _v3_user(self, username):
+        for user in self.switch.v3_users:
+            if user.get("username") == username:
+                return user
+        return None
+
+    def _v3_wrap(self, msg_id, scoped, user, auth_key, priv_key, boots, engine_time):
+        salt = os.urandom(8)
+        iv = struct.pack(">II", boots, engine_time) + salt
+        encrypted = cfb_encrypt(priv_key, iv, scoped)
+        digest_length = AUTH_PROTOCOLS[user.get("auth_protocol", "sha256")][1]
+        message, auth_offset = build_message(
+            msg_id, FLAG_AUTH | FLAG_PRIV, self.switch.engine_id, boots, engine_time,
+            user["username"], b"\x00" * digest_length, salt, tlv(TAG_OCTET_STRING, encrypted),
+        )
+        digest = auth_digest(auth_key, message, user.get("auth_protocol", "sha256"))
+        return message[:auth_offset] + digest + message[auth_offset + digest_length:]
+
+    def _v3_report(self, msg_id, oid, boots, engine_time):
+        scoped = build_scoped_pdu(self.switch.engine_id, 0xA8, [oid], 0)
+        return build_message(
+            msg_id, 0, self.switch.engine_id, boots, engine_time, "", b"", b"", scoped
+        )[0]
 
     def _response(self, request_id, replies, error_status=0):
         varbinds = b"".join(
@@ -542,25 +665,54 @@ class SimulatedNetwork:
             server.join(timeout=1.0)
         self._servers = []
 
-    def entries(self):
-        """Inventory rows pointing at the simulated devices."""
-        return [
-            {
+    def entries(self, security="v3"):
+        """Inventory rows pointing at the simulated devices.
+
+        security="v3" (the default) hands back SNMPv3 credentials, so the tests and
+        the demo run the path the README recommends. security="v2c" hands back the
+        per-run community instead, for the last-resort path.
+        """
+        rows = []
+        for switch in self.switches:
+            row = {
                 "name": switch.name,
                 "host": switch.host,
                 "port": switch.port,
                 "platform": switch.platform,
-                "community": switch.community,
+                "credential": switch.name,
             }
-            for switch in self.switches
-        ]
+            if security == "v2c":
+                row["community"] = switch.community
+            else:
+                row["credentials"] = self.credentials_table()[switch.name]
+            rows.append(row)
+        return rows
+
+    def credentials_table(self):
+        """{switch name: Credentials} for the simulated v3 users."""
+        from .credentials import Credentials
+
+        table = {}
+        for switch in self.switches:
+            user = switch.v3_users[0]
+            table[switch.name] = Credentials(
+                username=user["username"],
+                security_level="authPriv",
+                auth_protocol=user["auth_protocol"],
+                auth_passphrase=user["auth_passphrase"],
+                priv_protocol=user["priv_protocol"],
+                priv_passphrase=user["priv_passphrase"],
+                source="the simulator",
+            )
+        return table
 
     def write_inventory(self, path):
-        lines = ["name,host,port,platform,community"]
+        """Write the address columns only. Credentials stay in credentials_table()."""
+        lines = ["name,host,port,platform,credential"]
         for switch in self.switches:
             lines.append(
                 "%s,%s,%d,%s,%s"
-                % (switch.name, switch.host, switch.port, switch.platform, switch.community)
+                % (switch.name, switch.host, switch.port, switch.platform, switch.name)
             )
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
             handle.write("\n".join(lines) + "\n")
@@ -803,3 +955,55 @@ class LookupLab:
 
     def names(self):
         return sorted(self.targets)
+
+
+def _is_v3(data):
+    try:
+        tag, body, _end = read_tlv(data, 0)
+        _tag, raw_version, _offset = read_tlv(body, 0)
+        return decode_int(raw_version) == 3
+    except (ValueError, IndexError):
+        return False
+
+
+def _scoped_request(scoped):
+    """Pull the request OIDs and the PDU type back out of a scoped PDU."""
+    tag, body, _end = read_tlv(scoped, 0)
+    position = 0
+    _tag, _engine, position = read_tlv(body, position)
+    _tag, _context, position = read_tlv(body, position)
+    pdu_tag, pdu_body, position = read_tlv(body, position)
+    cursor = 0
+    _tag, raw_id, cursor = read_tlv(pdu_body, cursor)
+    request_id = decode_int(raw_id)
+    non_repeaters = 0
+    max_repetitions = 0
+    if pdu_tag == PDU_GETBULK:
+        _tag, raw, cursor = read_tlv(pdu_body, cursor)
+        non_repeaters = decode_int(raw)
+        _tag, raw, cursor = read_tlv(pdu_body, cursor)
+        max_repetitions = decode_int(raw)
+    else:
+        _tag, _raw, cursor = read_tlv(pdu_body, cursor)
+        _tag, _raw, cursor = read_tlv(pdu_body, cursor)
+    _tag, varbinds_raw, cursor = read_tlv(pdu_body, cursor)
+    oids = []
+    inner = 0
+    while inner < len(varbinds_raw):
+        _tag, varbind, inner = read_tlv(varbinds_raw, inner)
+        _tag, oid_raw, _item = read_tlv(varbind, 0)
+        oids.append(decode_oid(oid_raw))
+    return oids, non_repeaters, max_repetitions, request_id
+
+
+def _build_scoped_response(engine_id, request_id, replies):
+    varbinds = b"".join(
+        tlv(TAG_SEQUENCE, encode_oid(oid) + tlv(tag, payload))
+        for oid, tag, payload in replies
+    )
+    body = encode_int(request_id) + encode_int(0) + encode_int(0) + tlv(TAG_SEQUENCE, varbinds)
+    return tlv(
+        TAG_SEQUENCE,
+        tlv(TAG_OCTET_STRING, engine_id) + tlv(TAG_OCTET_STRING, b"")
+        + tlv(PDU_RESPONSE, body),
+    )
