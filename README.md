@@ -160,6 +160,10 @@ The tool refuses to run when:
 - a passphrase is still a placeholder from the example file.
 - an inventory CSV has a `community`, `passphrase` or similar column.
 
+`credentials.example.json` is the one file exempt from that check, because it
+is meant to be in the repository: it holds placeholders, and the placeholder
+check above is what stops a run that copied it without filling it in.
+
 **Keep the inventory and the credentials on the management machine, never in a chat or a public repo.**
 
 ## Check the credentials before anything else (`check-creds`)
@@ -489,7 +493,7 @@ only physical ports and LAGs are.
 
 ## How it is tested
 
-93 unit tests, standard library `unittest`, no hardware:
+94 unit tests, standard library `unittest`, no hardware:
 
 ```
 python -m unittest discover -s tests -t . -v
@@ -534,7 +538,7 @@ swhealth/simulator.py   fake switches on real UDP sockets, plus the demo propert
 swhealth/discover.py    what is this IP: ping, ports, MAC/OUI, web banner, verdict
 swhealth/trace.py       where is this IP: ARP, forwarding tables, bridge port, VLAN
 swhealth/__main__.py    command line
-tests/test_swhealth.py  93 tests, all against the simulator
+tests/test_swhealth.py  94 tests, all against the simulator
 credentials.example.json  the shape of the credentials file, placeholders only
 docs/index.html         a sample HTML report, from a simulator run
 ```
