@@ -355,6 +355,108 @@ def render_lookup(info, color=False, simulated=False):
     return "\n".join(lines).rstrip() + "\n"
 
 
+def render_where(result, color=False):
+    """The answer he asked for first, the evidence under it."""
+    color = bool(color)
+    identity = result.identity
+    verdict = (identity.verdict if identity else {}) or {}
+    kind = verdict.get("type", "unidentified")
+    confidence = verdict.get("confidence", "thin")
+    answer = result.answer
+    lines = []
+    lines.append(
+        _paint("%s is %s" % (result.ip, kind), BOLD, color)
+        + ("   (%s)" % confidence if kind != "unidentified" else "")
+    )
+    if result.simulated:
+        lines.append(
+            _paint("SIMULATOR RUN - the device and the switches here are all fake", YELLOW, color)
+        )
+    lines.append("")
+
+    def field(label, value, note=""):
+        row = "  %-11s %s" % (label, value)
+        if note:
+            row = "%-52s %s" % (row, note)
+        lines.append(row)
+
+    if identity is not None:
+        serial = identity.serial
+        field("serial", serial, "" if serial == "not reported" else identity.serial_source)
+        if identity.model and identity.model != "not reported":
+            field("model", identity.model, identity.model_source)
+    if answer is not None:
+        link = "link up" if answer.link_up else "link down"
+        port = answer.if_name or ("ifIndex %s" % answer.if_index if answer.if_index else "?")
+        note = ('"%s"' % answer.if_alias) if answer.if_alias else ""
+        field("on", "%s port %s (%s)" % (answer.switch, port, link), note)
+        if answer.vlan_id:
+            vlan = "VLAN %s" % answer.vlan_id
+            if answer.vlan_name:
+                vlan += " %s" % answer.vlan_name
+            pvid = "   (port PVID %s)" % answer.pvid if answer.pvid else ""
+            field("VLAN", vlan + pvid)
+        field("bridge", "port %s, %s" % (answer.bridge_port, answer.status or "learned"),
+              answer.source)
+    else:
+        field("on", "not found in any switch forwarding table")
+    if result.mac:
+        field("MAC", result.mac, "%s - %s" % (result.mac_vendor or "vendor unknown", result.mac_source))
+    else:
+        field("MAC", "unknown", result.mac_detail)
+    if identity is not None and identity.open_ports:
+        field("open ports", ", ".join(str(port) for port in identity.open_ports))
+    lines.append("")
+
+    lines.append(_paint("EVIDENCE", BOLD, color))
+    for reason in verdict.get("reasons", []):
+        lines.append("   - %s" % reason)
+    if answer is not None:
+        lines.append(
+            "   - MAC %s is in %s's forwarding table on bridge port %s%s"
+            % (
+                answer.mac,
+                answer.switch,
+                answer.bridge_port,
+                (", VLAN %s" % answer.vlan_id) if answer.vlan_id else "",
+            )
+        )
+    elif result.mac:
+        lines.append("   - MAC %s was not found on the switches that answered" % result.mac)
+    if result.not_found_reason:
+        lines.append("")
+        lines.append(_paint("WHY NOT FOUND", BOLD, color))
+        for chunk in _wrap(result.not_found_reason, 96):
+            lines.append("  %s" % chunk)
+    if result.errors:
+        lines.append("")
+        lines.append(_paint("SWITCHES THAT COULD NOT BE READ", BOLD, color))
+        for error in result.errors:
+            lines.append("   - %s" % error)
+    if identity is not None and kind == "unidentified":
+        lines.append("")
+        lines.append("  Nothing here identifies the device. The report says unidentified")
+        lines.append("  rather than guessing.")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _wrap(text, width):
+    words = str(text).split()
+    lines = []
+    current = ""
+    for word in words:
+        if not current:
+            current = word
+        elif len(current) + 1 + len(word) <= width:
+            current += " " + word
+        else:
+            lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
+    return lines
+
+
 CSV_COLUMNS = [
     "switch",
     "host",
