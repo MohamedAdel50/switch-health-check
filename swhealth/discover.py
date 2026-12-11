@@ -142,8 +142,17 @@ def tcp_open(host, port, timeout=0.6, port_map=None):
 
 
 def probe_ports(host, ports=None, timeout=0.6, port_map=None, workers=12):
-    """Probe several ports at once so a dead address costs one timeout, not ten."""
+    """Probe several ports at once so a dead address costs one timeout, not ten.
+
+    With a port_map (the simulator), only the mapped ports are probed and
+    everything else counts as closed. Probing 127.0.0.1 without that would
+    report whatever happens to be listening on the machine running the test,
+    which is not the device we are pretending to look at.
+    """
     ports = list(ports or COMMON_PORTS)
+    if port_map is not None:
+        return {port: (tcp_open(host, port, timeout, port_map) if port in port_map else False)
+                for port in ports}
     with ThreadPoolExecutor(max_workers=min(workers, len(ports))) as pool:
         results = list(pool.map(lambda port: tcp_open(host, port, timeout, port_map), ports))
     return dict(zip(ports, results))
