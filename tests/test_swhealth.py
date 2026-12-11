@@ -9,11 +9,28 @@ import contextlib
 import csv
 import io
 import os
+import shutil
+import subprocess
 import tempfile
 import time
 import unittest
 
 from swhealth import collect, report
+from swhealth.credentials import (
+    Credentials,
+    CredentialError,
+    assert_usable,
+    inventory_has_secrets,
+    load_credentials,
+    looks_like_placeholder,
+)
+from swhealth.snmpv3 import (
+    SnmpV3Client,
+    encrypt_block,
+    expand_key,
+    localize_key,
+    password_to_key,
+)
 from swhealth.collect import (
     InventoryEntry,
     detect_platform,
@@ -35,8 +52,10 @@ from swhealth.simulator import (
     SimulatedSwitch,
     default_lab,
 )
+from swhealth.__main__ import run_check_creds
 from swhealth.snmp import (
     SnmpClient,
+    SnmpError,
     SnmpTimeout,
     decode_oid,
     encode_oid,
@@ -110,8 +129,8 @@ class SimulatorProtocolTests(unittest.TestCase):
     def test_get_returns_scalars(self):
         network = default_lab()
         with network:
-            core = network.entries()[0]
-            with SnmpClient(core["host"], "public", core["port"], timeout=0.5, retries=0) as client:
+            core = network.entries("v2c")[0]
+            with SnmpClient(core["host"], core["community"], core["port"], timeout=0.5, retries=0) as client:
                 varbinds = client.get(["1.3.6.1.2.1.1.5.0", "1.3.6.1.2.1.1.3.0"])
             self.assertEqual(varbinds[0][2], "CORE-SW1")
             self.assertIsInstance(varbinds[1][2], int)
@@ -120,8 +139,8 @@ class SimulatorProtocolTests(unittest.TestCase):
     def test_walk_returns_every_interface_and_stops_at_the_end(self):
         network = default_lab()
         with network:
-            floor = network.entries()[1]
-            with SnmpClient(floor["host"], "public", floor["port"], timeout=0.5, retries=0) as client:
+            floor = network.entries("v2c")[1]
+            with SnmpClient(floor["host"], floor["community"], floor["port"], timeout=0.5, retries=0) as client:
                 rows = client.walk("1.3.6.1.2.1.2.2.1.2")
         self.assertEqual(len(rows), 12)
         self.assertEqual([value for _oid, _tag, value in rows][0], "1/1")
@@ -129,7 +148,7 @@ class SimulatorProtocolTests(unittest.TestCase):
     def test_wrong_community_is_silence_not_an_error_page(self):
         network = default_lab()
         with network:
-            core = network.entries()[0]
+            core = network.entries("v2c")[0]
             client = SnmpClient(core["host"], "wrong-community", core["port"], timeout=0.3, retries=0)
             with self.assertRaises(SnmpTimeout):
                 client.get(["1.3.6.1.2.1.1.5.0"])
@@ -138,8 +157,8 @@ class SimulatorProtocolTests(unittest.TestCase):
     def test_dead_switch_times_out(self):
         network = default_lab()
         with network:
-            pool = [row for row in network.entries() if row["name"] == "POOL-SW"][0]
-            client = SnmpClient(pool["host"], "public", pool["port"], timeout=0.3, retries=0)
+            pool = [row for row in network.entries("v2c") if row["name"] == "POOL-SW"][0]
+            client = SnmpClient(pool["host"], pool["community"], pool["port"], timeout=0.3, retries=0)
             with self.assertRaises(SnmpTimeout):
                 client.get(["1.3.6.1.2.1.1.5.0"])
             client.close()
@@ -243,18 +262,48 @@ class InventoryTests(unittest.TestCase):
     def test_comments_blank_lines_and_optional_columns(self):
         path = self.write(
             "# switches at the property\n"
-            "name,host,platform,community,port\n"
-            "CORE-SW1,10.20.0.11,cisco,public\n"
+            "name,host,platform,credential,port\n"
+            "CORE-SW1,10.20.0.11,cisco,CORE-SW1\n"
             "\n"
-            "FLOOR2-SW,10.20.2.12,aruba,hotelro,1161\n"
+            "FLOOR2-SW,10.20.2.12,aruba,FLOOR2-SW,1161\n"
         )
-        entries = load_inventory(path)
+        entries = load_inventory(path, self.credential_table())
         self.assertEqual(len(entries), 2)
         self.assertEqual(entries[0].port, 161)
-        self.assertEqual(entries[0].community, "public")
+        self.assertEqual(entries[0].credential, "CORE-SW1")
+        self.assertEqual(entries[0].credentials.username, "swhealth-ro")
         self.assertEqual(entries[1].port, 1161)
-        self.assertEqual(entries[1].community, "hotelro")
         self.assertEqual(entries[1].platform, "aruba-procurve")
+
+    def test_a_community_column_in_the_inventory_is_refused(self):
+        path = self.write(
+            "name,host,community\nCORE-SW1,10.20.0.11,hotelro\n"
+        )
+        with self.assertRaises(ValueError) as caught:
+            load_inventory(path, self.credential_table())
+        self.assertIn("never go in the inventory", str(caught.exception))
+
+    def test_a_passphrase_column_in_the_inventory_is_refused(self):
+        path = self.write(
+            "name,host,auth_passphrase\nCORE-SW1,10.20.0.11,secret-value\n"
+        )
+        with self.assertRaises(ValueError) as caught:
+            load_inventory(path, self.credential_table())
+        self.assertIn("auth_passphrase", str(caught.exception))
+
+    def test_a_row_with_no_credentials_says_which_name_to_add(self):
+        path = self.write("name,host,platform\nGHOST-SW,10.20.9.9,cisco\n")
+        with self.assertRaises(CredentialError) as caught:
+            load_inventory(path, {})
+        self.assertIn("GHOST-SW", str(caught.exception))
+
+    def credential_table(self):
+        return {
+            "CORE-SW1": Credentials(username="swhealth-ro", auth_passphrase="lab-passphrase-1",
+                                    priv_passphrase="lab-passphrase-2", source="test"),
+            "FLOOR2-SW": Credentials(username="swhealth-ro", auth_passphrase="lab-passphrase-1",
+                                     priv_passphrase="lab-passphrase-2", source="test"),
+        }
 
     def test_missing_host_column_is_a_clear_error(self):
         path = self.write("name,platform\nSW1,cisco\n")
@@ -281,9 +330,12 @@ class InventoryTests(unittest.TestCase):
             handle.close()
             self.addCleanup(os.unlink, handle.name)
             network.write_inventory(handle.name)
-            entries = load_inventory(handle.name)
+            written = open(handle.name, encoding="utf-8").read()
+            entries = load_inventory(handle.name, network.credentials_table())
         self.assertEqual(len(entries), 5)
         self.assertNotEqual(entries[0].port, 161)
+        self.assertNotIn("passphrase", written)
+        self.assertNotIn("community", written)
 
 
 class ConsoleReportTests(unittest.TestCase):
@@ -556,7 +608,7 @@ class DiscoveryTests(unittest.TestCase):
         lab = LookupLab()
         with lab:
             target = lab.targets["CAM-LOBBY"]
-            entry = InventoryEntry(name="CAM-LOBBY", host=target["host"], community="public")
+            entry = InventoryEntry(name="CAM-LOBBY", host=target["host"])
             info = investigate(entry, timeout=0.4, retries=0,
                                port_map=target["port_map"], simulate=True)
         self.assertEqual(info.open_ports, [80, 554, 8000])
@@ -573,7 +625,7 @@ class DiscoveryTests(unittest.TestCase):
         lab = LookupLab()
         with lab:
             target = lab.targets["UNKNOWN-DEVICE"]
-            entry = InventoryEntry(name="UNKNOWN-DEVICE", host=target["host"], community="public")
+            entry = InventoryEntry(name="UNKNOWN-DEVICE", host=target["host"])
             info = investigate(entry, timeout=0.4, retries=0,
                                port_map=target["port_map"], simulate=True)
         self.assertEqual(info.open_ports, [80])
@@ -628,8 +680,7 @@ class WhereTests(unittest.TestCase):
             core = [row for row in rows if row["name"] == "CORE-SW1"][0]
             entries = [InventoryEntry(**row) for row in rows]
             result = where("10.6.120.156", entries, router=core["host"],
-                           router_community="public", timeout=0.5, retries=0,
-                           identify_device=False)
+                           timeout=0.5, retries=0, identify_device=False)
         self.assertEqual(result.mac, "44:19:B6:1A:2B:3C")
         self.assertIn("router", result.mac_source)
         self.assertEqual(result.answer.switch, "FLOOR2-SW")
@@ -687,7 +738,7 @@ class PlatformTests(unittest.TestCase):
         with network:
             entries = [
                 InventoryEntry(name=row["name"], host=row["host"], port=row["port"],
-                               platform="", community=row["community"])
+                               platform="", credentials=row.get("credentials"))
                 for row in network.entries()
             ]
             run = run_checks(entries, timeout=0.5, retries=0, inventory_label="lab")
@@ -760,3 +811,185 @@ class HelperTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SnmpV3Tests(unittest.TestCase):
+    """The v3 wire format, checked against the published test vectors."""
+
+    def test_password_to_key_matches_rfc3414_md5(self):
+        key = password_to_key("maplesyrup", "md5")
+        self.assertEqual(key.hex(), "9faf3283884e92834ebc9847d8edd963")
+
+    def test_localized_md5_key_matches_rfc3414(self):
+        engine = bytes.fromhex("000000000000000000000002")
+        localized = localize_key(password_to_key("maplesyrup", "md5"), engine, "md5")
+        self.assertEqual(localized.hex(), "526f5eed9fcce26f8964c2930787d82b")
+
+    def test_password_to_key_matches_rfc3414_sha1(self):
+        key = password_to_key("maplesyrup", "sha1")
+        self.assertEqual(key.hex(), "9fb5cc0381497b3793528939ff788d5d79145211")
+
+    def test_localized_sha1_key_matches_rfc3414(self):
+        engine = bytes.fromhex("000000000000000000000002")
+        localized = localize_key(password_to_key("maplesyrup", "sha1"), engine, "sha1")
+        self.assertEqual(localized.hex(), "6695febc9288e36282235fc7151f128497b38f3f")
+
+    def test_aes128_block_matches_fips197(self):
+        key = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
+        plain = bytes.fromhex("00112233445566778899aabbccddeeff")
+        self.assertEqual(
+            encrypt_block(expand_key(key), plain).hex(),
+            "69c4e0d86a7b0430d8cdb78070b4c55a",
+        )
+
+    def test_v3_get_and_walk_against_the_simulator(self):
+        network = default_lab()
+        with network:
+            entry = InventoryEntry(**network.entries()[0])
+            with entry.client(timeout=0.6, retries=0) as client:
+                scalars = client.get(["1.3.6.1.2.1.1.5.0"])
+                ports = client.walk_column("1.3.6.1.2.1.2.2.1.2")
+        self.assertEqual(scalars[0][2], "CORE-SW1")
+        self.assertIn("GigabitEthernet1/0/1", ports.values())
+
+    def test_the_whole_health_check_runs_over_v3(self):
+        run = poll_lab(jobs=2)
+        self.assertEqual(len(run.switches), 5)
+        self.assertTrue(any("authPriv" in switch.credential_label for switch in run.switches))
+        text = report.render_console(run, color=False)
+        self.assertIn("SNMPv3 authPriv", text)
+        self.assertNotIn("passphrase", text.lower())
+
+    def test_a_wrong_auth_passphrase_does_not_get_in(self):
+        network = default_lab()
+        with network:
+            row = network.entries()[0]
+            bad = Credentials(
+                username=row["credentials"].username,
+                auth_protocol="sha256", auth_passphrase="not-the-passphrase",
+                priv_protocol="aes128", priv_passphrase=row["credentials"].priv_passphrase,
+            )
+            client = SnmpV3Client(row["host"], bad, row["port"], timeout=0.4, retries=0)
+            try:
+                with self.assertRaises((SnmpError, SnmpTimeout)):
+                    client.get(["1.3.6.1.2.1.1.5.0"])
+            finally:
+                client.close()
+
+    def test_an_unknown_v3_user_is_named_in_the_error(self):
+        network = default_lab()
+        with network:
+            row = network.entries()[0]
+            stranger = Credentials(
+                username="nobody-here",
+                auth_protocol="sha256", auth_passphrase="some-long-passphrase",
+                priv_protocol="aes128", priv_passphrase="another-long-passphrase",
+            )
+            client = SnmpV3Client(row["host"], stranger, row["port"], timeout=0.4, retries=0)
+            try:
+                with self.assertRaises(SnmpError) as caught:
+                    client.get(["1.3.6.1.2.1.1.5.0"])
+            finally:
+                client.close()
+        self.assertIn("nobody-here", str(caught.exception))
+
+
+class CredentialSafetyTests(unittest.TestCase):
+    """Credentials never sit in the inventory, in a commit, or in the output."""
+
+    def setUp(self):
+        self.root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def write(self, name, text):
+        handle = tempfile.NamedTemporaryFile("w", suffix=name, delete=False)
+        handle.write(text)
+        handle.close()
+        self.addCleanup(os.unlink, handle.name)
+        return handle.name
+
+    def test_the_example_credentials_file_has_placeholders_only(self):
+        table = load_credentials(os.path.join(self.root, "credentials.example.json"))
+        self.assertIn("*", table)
+        for name, credentials in table.items():
+            self.assertTrue(credentials.is_v3, name)
+            self.assertEqual(credentials.security_level, "authPriv")
+            self.assertTrue(looks_like_placeholder(credentials.auth_passphrase))
+            self.assertTrue(looks_like_placeholder(credentials.priv_passphrase))
+            self.assertNotIn(credentials.auth_passphrase, credentials.redacted())
+
+    def test_placeholder_credentials_stop_the_run(self):
+        table = load_credentials(os.path.join(self.root, "credentials.example.json"))
+        with self.assertRaises(CredentialError) as caught:
+            assert_usable(table["CORE-SW1"], "CORE-SW1")
+        self.assertIn("placeholder", str(caught.exception))
+
+    def test_a_credentials_file_that_git_tracks_is_refused(self):
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory)
+        path = os.path.join(directory, "snmp-credentials.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write('{"switches": {"CORE-SW1": {"username": "swhealth-ro"}}}')
+        run = lambda *args: subprocess.run(args, cwd=directory, check=True,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        run("git", "init", "-q")
+        run("git", "add", "snmp-credentials.json")
+        with self.assertRaises(CredentialError) as caught:
+            load_credentials(path)
+        message = str(caught.exception)
+        self.assertIn("tracked by git", message)
+        self.assertIn("git rm --cached", message)
+
+    def test_an_untracked_credentials_file_is_accepted(self):
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory)
+        path = os.path.join(directory, "snmp-credentials.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(
+                '{"switches": {"CORE-SW1": {"username": "swhealth-ro", '
+                '"auth_passphrase": "a-real-passphrase", "priv_passphrase": "another-passphrase"}}}'
+            )
+        subprocess.run(["git", "init", "-q"], cwd=directory, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        table = load_credentials(path)
+        self.assertEqual(table["CORE-SW1"].username, "swhealth-ro")
+        self.assertNotIn("a-real-passphrase", table["CORE-SW1"].redacted())
+
+    def test_an_unknown_security_level_is_refused(self):
+        path = self.write(".json", '{"switches": {"SW1": {"security_level": "authMaybe"}}}')
+        with self.assertRaises(CredentialError) as caught:
+            load_credentials(path)
+        self.assertIn("authMaybe", str(caught.exception))
+
+    def test_the_sample_inventory_has_no_secret_column(self):
+        path = os.path.join(self.root, "inventory.example.csv")
+        self.assertEqual(inventory_has_secrets(path), [])
+        text = open(path, encoding="utf-8").read()
+        self.assertIn("credential", text)
+        self.assertNotIn("community", text)
+
+    def test_the_old_shared_name_is_gone_from_the_repository(self):
+        # Spelled in two pieces so this file does not trip its own check.
+        forbidden = "pub" + "lic"
+        offenders = []
+        for base, directories, files in os.walk(self.root):
+            directories[:] = [d for d in directories if d not in (".git", "__pycache__", "docs")]
+            for name in files:
+                if not name.endswith((".py", ".csv", ".json", ".yml", ".yaml")):
+                    continue
+                full = os.path.join(base, name)
+                text = open(full, encoding="utf-8", errors="replace").read().lower()
+                if forbidden in text:
+                    offenders.append(os.path.relpath(full, self.root))
+        self.assertEqual(offenders, [], "the community name is gone from the repository")
+
+    def test_check_creds_never_prints_a_passphrase(self):
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            code = run_check_creds(["--simulate"])
+        text = stream.getvalue()
+        network = default_lab()
+        for credentials in network.credentials_table().values():
+            self.assertNotIn(credentials.auth_passphrase, text)
+            self.assertNotIn(credentials.priv_passphrase, text)
+        self.assertIn("authPriv", text)
+        self.assertEqual(code, 1)  # POOL-SW is the deliberately dead switch
