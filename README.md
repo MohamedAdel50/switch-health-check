@@ -89,6 +89,62 @@ and optional `port` (default 161). Lines starting with `#` are ignored.
 That makes it usable from Task Scheduler: run it every morning, and let the
 exit code or the HTML file be the alert.
 
+## Look up one device
+
+When you have an address and do not know what is on it, skip the inventory:
+
+```
+python -m swhealth lookup 10.20.0.11 --community hotelro
+```
+
+It works down a list of layers and stops as soon as something identifies the
+device. Most devices on a hotel network never speak SNMP: cameras, printers,
+phones, TVs, PCs.
+
+1. **Is it alive** - an ICMP ping, and a TCP probe when ICMP is blocked, which
+   is common on camera and guest VLANs.
+2. **SNMP**, when the device answers it: sysName, vendor, model, serial
+   number, location, uptime, and every interface with admin and oper state,
+   speed, alias, error and discard counters.
+3. **The MAC address** from the local ARP table, then the vendor from a
+   bundled offline OUI table. When the prefix is not in the table it says
+   "vendor unknown" rather than inventing an owner.
+4. **Common ports**, probed in parallel with short timeouts: 22, 23, 80, 139,
+   443, 445, 515, 554, 5060, 3389, 8000, 9100, 62078.
+5. **The web interface**: page title and `Server` header over HTTP and HTTPS,
+   self-signed certificates included, because that is exactly what cameras and
+   printers serve.
+6. **One conclusion line** naming the device type with the evidence behind it,
+   or `unidentified` when the evidence is thin.
+
+Model and serial come from the ENTITY-MIB physical table, which is where a
+switch keeps its own identity:
+
+- `serial` is `entPhysicalSerialNum` of the **chassis** entry, not the first
+  serial in the table, because power supplies and line cards have their own.
+- `model` is `entPhysicalModelName`, falling back to the model inside
+  `sysDescr` when the device does not implement ENTITY-MIB.
+- Every line says where its value came from. A device that does not report a
+  serial gets `not reported`, never a guess.
+
+Three simulated devices, no hardware needed:
+
+```
+python -m swhealth lookup CORE-SW1 --simulate
+python -m swhealth lookup CAM-LOBBY --simulate
+python -m swhealth lookup UNKNOWN-DEVICE --simulate
+```
+
+Options: `--community`, `--port`, `--timeout`, `--retries`,
+`--sample-errors`, `--vendor` (only used when `sysDescr` does not say), and
+`--no-color`.
+
+Exit codes: `0` the device answered something, `1` nothing answered, `2` a
+usage error.
+
+A dead address costs a couple of seconds rather than a hung terminal: every
+probe has its own timeout and they run in parallel.
+
 ## What it reports
 
 Per switch: reachable or not, `sysName`, `sysDescr`, model, location, uptime,
@@ -134,6 +190,14 @@ only physical ports and LAGs are.
 - **No history.** Each run is a snapshot. For trending and alerting, point
   Checkmk or Zabbix at the same switches; this tool is for the five-minute
   morning check, not for replacing a monitoring server.
+- **The MAC address only appears for devices on the same subnet.** It comes
+  from your laptop's ARP table, so anything behind a router shows nothing. The
+  bundled OUI table is a short list of the vendors common in hotels, not the
+  full IEEE register; an unknown prefix is reported as unknown.
+- **The device type is a judgement, not a fact.** A camera is recognised
+  because RTSP is open or the page says Hikvision; a printer because port 9100
+  answers. When the evidence is thin the report says `unidentified` and lists
+  what it did see. It never labels a device on a hunch.
 - **Interface names differ.** Cisco gives you `GigabitEthernet1/0/7` with
   `ifName` `Gi1/0/7`; ArubaOS-Switch gives `1/7`. The alias column is whatever
   the engineer typed into `ifAlias`, and some older ArubaOS builds have no
@@ -143,7 +207,7 @@ only physical ports and LAGs are.
 
 ## How it is tested
 
-36 unit tests, standard library `unittest`, no hardware:
+57 unit tests, standard library `unittest`, no hardware:
 
 ```
 python -m unittest discover -s tests -t . -v
@@ -154,7 +218,11 @@ BER encoding, OID round trips, GET, GETNEXT, GETBULK with fallback for firmware
 that refuses it, wrong community, a dead switch, a link-down port, a disabled
 port, error counters that climb while the test watches, a recent reboot,
 inventory parsing and its error messages, console ordering, the CSV, and the
-HTML (self-contained, and escaping what a switch reports).
+HTML (self-contained, and escaping what a switch reports). For the lookup:
+MAC normalisation and OUI lookup, page-title cleaning, ENTITY-MIB chassis
+selection over a power supply, the "not reported" path, and the identification
+logic for a camera, a printer, an IP phone, a switch, a device with only SSH
+open, and a device that answered nothing at all.
 
 GitHub Actions runs the same suite on every push, on Python 3.12 and 3.13, then
 runs the tool end to end against the simulator and uploads the sample reports.
@@ -166,8 +234,9 @@ swhealth/snmp.py        BER codec and a small SNMP v2c client (GET/GETNEXT/GETBU
 swhealth/collect.py     inventory, polling, port state and the run model
 swhealth/report.py      console report, CSV, self-contained HTML
 swhealth/simulator.py   fake switches on real UDP sockets, plus the demo property
+swhealth/discover.py    what is this IP: ping, ports, MAC/OUI, web banner, verdict
 swhealth/__main__.py    command line
-tests/test_swhealth.py  36 tests, all against the simulator
+tests/test_swhealth.py  57 tests, all against the simulator
 docs/index.html         a sample HTML report, from a simulator run
 ```
 
