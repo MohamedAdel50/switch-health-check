@@ -16,6 +16,8 @@ import unittest
 from swhealth import collect, report
 from swhealth.collect import (
     InventoryEntry,
+    detect_platform,
+    normalise_platform,
     load_inventory,
     lookup_device,
     pick_chassis,
@@ -23,6 +25,7 @@ from swhealth.collect import (
     run_checks,
     human_duration,
 )
+from swhealth.trace import mac_from_oid_suffix, mac_from_qbridge_suffix, preflight, where
 from swhealth.discover import clean_title, identify, investigate, normalise_mac, oui_vendor
 from swhealth.simulator import (
     ADMIN_DOWN,
@@ -160,8 +163,11 @@ class SimulatorProtocolTests(unittest.TestCase):
 class PollingTests(unittest.TestCase):
     def test_the_whole_property(self):
         run = poll_lab()
-        self.assertEqual(len(run.switches), 4)
-        self.assertEqual([switch.name for switch in run.reachable], ["CORE-SW1", "FLOOR2-SW", "SPA-SW"])
+        self.assertEqual(len(run.switches), 5)
+        self.assertEqual(
+            [switch.name for switch in run.reachable],
+            ["CORE-SW1", "FLOOR2-SW", "SPA-SW", "BAR-SW"],
+        )
         self.assertEqual([switch.name for switch in run.unreachable], ["POOL-SW"])
         self.assertIn("no answer", by_name(run, "POOL-SW").error)
 
@@ -179,7 +185,7 @@ class PollingTests(unittest.TestCase):
 
     def test_link_down_port_is_found_and_disabled_ports_are_not_called_faults(self):
         floor = by_name(poll_lab(), "FLOOR2-SW")
-        self.assertEqual([port.name for port in floor.link_down_ports], ["1/9"])
+        self.assertEqual([port.name for port in floor.link_down_ports], ["1/6"])
         self.assertEqual(sorted(port.name for port in floor.disabled_ports), ["1/12", "1/5"])
         self.assertEqual(len(floor.up_ports), 9)
 
@@ -237,7 +243,7 @@ class InventoryTests(unittest.TestCase):
     def test_comments_blank_lines_and_optional_columns(self):
         path = self.write(
             "# switches at the property\n"
-            "name,host,vendor,community,port\n"
+            "name,host,platform,community,port\n"
             "CORE-SW1,10.20.0.11,cisco,public\n"
             "\n"
             "FLOOR2-SW,10.20.2.12,aruba,hotelro,1161\n"
@@ -248,22 +254,22 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(entries[0].community, "public")
         self.assertEqual(entries[1].port, 1161)
         self.assertEqual(entries[1].community, "hotelro")
-        self.assertEqual(entries[1].vendor, "aruba")
+        self.assertEqual(entries[1].platform, "aruba-procurve")
 
     def test_missing_host_column_is_a_clear_error(self):
-        path = self.write("name,vendor\nSW1,cisco\n")
+        path = self.write("name,platform\nSW1,cisco\n")
         with self.assertRaises(ValueError) as caught:
             load_inventory(path)
         self.assertIn("host", str(caught.exception))
 
-    def test_unknown_vendor_is_refused(self):
-        path = self.write("name,host,vendor\nSW1,10.0.0.1,hp\n")
+    def test_an_unknown_platform_is_refused(self):
+        path = self.write("name,host,platform\nSW1,10.0.0.1,netgear\n")
         with self.assertRaises(ValueError) as caught:
             load_inventory(path)
         self.assertIn("cisco", str(caught.exception))
 
     def test_the_same_address_twice_is_refused(self):
-        path = self.write("name,host,vendor\nSW1,10.0.0.1,cisco\nSW2,10.0.0.1,aruba\n")
+        path = self.write("name,host,platform\nSW1,10.0.0.1,cisco\nSW2,10.0.0.1,aruba\n")
         with self.assertRaises(ValueError) as caught:
             load_inventory(path)
         self.assertIn("twice", str(caught.exception))
@@ -276,7 +282,7 @@ class InventoryTests(unittest.TestCase):
             self.addCleanup(os.unlink, handle.name)
             network.write_inventory(handle.name)
             entries = load_inventory(handle.name)
-        self.assertEqual(len(entries), 4)
+        self.assertEqual(len(entries), 5)
         self.assertNotEqual(entries[0].port, 161)
 
 
@@ -296,8 +302,8 @@ class ConsoleReportTests(unittest.TestCase):
         self.assertLess(self.text.index("POOL-SW"), summary)
 
     def test_the_faults_named_in_the_report_are_the_faults_found(self):
-        self.assertIn("1/9", self.text)
-        self.assertIn("Elevator camera", self.text)
+        self.assertIn("1/6", self.text)
+        self.assertIn("Housekeeping AP", self.text)
         self.assertIn("1/7", self.text)
         self.assertIn("rebooted", self.text)
         self.assertIn("no answer", self.text)
@@ -330,10 +336,10 @@ class FileReportTests(unittest.TestCase):
         report.write_csv(path, self.run)
         with open(path, encoding="utf-8", newline="") as handle:
             rows = list(csv.DictReader(handle))
-        self.assertEqual(len(rows), 9 + 12 + 4 + 1)
+        self.assertEqual(len(rows), 9 + 12 + 4 + 3 + 1)
         down = [row for row in rows if row["state"] == "link down"]
         self.assertEqual(len(down), 1)
-        self.assertEqual(down[0]["port"], "1/9")
+        self.assertEqual(down[0]["port"], "1/6")
         self.assertEqual(down[0]["switch"], "FLOOR2-SW")
         unreachable = [row for row in rows if row["switch"] == "POOL-SW"]
         self.assertEqual(unreachable[0]["reachable"], "no")
@@ -459,7 +465,7 @@ class LookupTests(unittest.TestCase):
         self.assertIn("serial        not reported", text)
         self.assertIn("SIMULATOR RUN", text)
         self.assertIn("INTERFACES", text)
-        self.assertIn("1/9", text)
+        self.assertIn("1/6", text)
         self.assertNotIn("\033[", text)
 
     def test_lookup_command_line_prints_the_serial(self):
@@ -584,6 +590,163 @@ class DiscoveryTests(unittest.TestCase):
         elapsed = time.monotonic() - started
         self.assertLess(elapsed, 6.0)
         self.assertEqual(info.verdict["type"], "unidentified")
+
+
+class WhereTests(unittest.TestCase):
+    def test_a_mac_resolves_to_switch_port_and_vlan(self):
+        network = default_lab()
+        with network:
+            entries = [InventoryEntry(**row) for row in network.entries()]
+            result = where("10.6.120.156", entries, mac_override="4419B61A2B3C",
+                           timeout=0.5, retries=0, identify_device=False)
+        answer = result.answer
+        self.assertIsNotNone(answer)
+        self.assertEqual(answer.switch, "FLOOR2-SW")
+        self.assertEqual(answer.if_name, "1/9")
+        self.assertTrue(answer.link_up)
+        self.assertEqual(answer.vlan_id, "120")
+        self.assertEqual(answer.vlan_name, "Guest-CCTV")
+        self.assertEqual(answer.pvid, "120")
+        self.assertEqual(answer.status, "learned")
+        self.assertEqual(answer.source, "Q-BRIDGE dot1qTpFdbTable")
+
+    def test_an_unknown_mac_is_reported_as_not_found_with_the_reason(self):
+        network = default_lab()
+        with network:
+            entries = [InventoryEntry(**row) for row in network.entries()]
+            result = where("10.6.120.99", entries, mac_override="020000000001",
+                           timeout=0.4, retries=0, identify_device=False)
+        self.assertIsNone(result.answer)
+        self.assertIn("not in the forwarding table", result.not_found_reason)
+        self.assertIn("unmanaged switch", result.not_found_reason)
+        self.assertTrue(any("POOL-SW" in error for error in result.errors))
+
+    def test_the_router_arp_table_is_used_and_named(self):
+        network = default_lab()
+        with network:
+            rows = network.entries()
+            core = [row for row in rows if row["name"] == "CORE-SW1"][0]
+            entries = [InventoryEntry(**row) for row in rows]
+            result = where("10.6.120.156", entries, router=core["host"],
+                           router_community="public", timeout=0.5, retries=0,
+                           identify_device=False)
+        self.assertEqual(result.mac, "44:19:B6:1A:2B:3C")
+        self.assertIn("router", result.mac_source)
+        self.assertEqual(result.answer.switch, "FLOOR2-SW")
+
+    def test_bridge_suffixes_are_parsed(self):
+        self.assertEqual(mac_from_oid_suffix("68.25.182.26.43.60"), "4419B61A2B3C")
+        self.assertEqual(mac_from_qbridge_suffix("120.68.25.182.26.43.60"), (120, "4419B61A2B3C"))
+        self.assertEqual(mac_from_qbridge_suffix("nonsense"), ("", ""))
+
+    def test_the_where_report_leads_with_the_answer(self):
+        network = default_lab()
+        with network:
+            entries = [InventoryEntry(**row) for row in network.entries()]
+            result = where("10.6.120.156", entries, mac_override="4419B61A2B3C",
+                           timeout=0.5, retries=0, identify_device=False)
+        text = report.render_where(result, color=False)
+        first = text.splitlines()[0]
+        self.assertIn("10.6.120.156", first)
+        self.assertIn("FLOOR2-SW port 1/9", text)
+        self.assertIn("VLAN 120 Guest-CCTV", text)
+        self.assertIn("EVIDENCE", text)
+        self.assertTrue(all(ord(char) < 128 for char in text))
+
+    def test_the_where_command_runs_end_to_end_in_the_simulator(self):
+        from swhealth.__main__ import main
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = main(["where", "CAM-LOBBY", "--simulate", "--no-color"])
+        text = output.getvalue()
+        self.assertEqual(code, 0)
+        self.assertIn("IP camera", text)
+        self.assertIn("FLOOR2-SW port 1/9", text)
+        self.assertIn("VLAN 120 Guest-CCTV", text)
+
+
+class PlatformTests(unittest.TestCase):
+    def test_the_three_platforms_are_recognised_from_sysdescr(self):
+        self.assertEqual(detect_platform("Cisco IOS Software, C2960X")[0], "cisco")
+        self.assertEqual(detect_platform("Cisco IOS-XE Software, Catalyst 9300")[0], "cisco")
+        self.assertEqual(detect_platform("HP ProCurve J9773A 2530-24G")[0], "aruba-procurve")
+        self.assertEqual(detect_platform("ArubaOS-CX FL.10.06.0010 on Aruba 6300M")[0], "aruba-cx")
+
+    def test_an_unknown_description_detects_nothing_rather_than_guessing(self):
+        self.assertEqual(detect_platform("Some Device 1.0")[0], "")
+
+    def test_the_platform_column_accepts_the_old_vendor_words(self):
+        self.assertEqual(normalise_platform("aruba"), "aruba-procurve")
+        self.assertEqual(normalise_platform("ArubaOS-CX"), "aruba-cx")
+        self.assertEqual(normalise_platform(""), "")
+        self.assertEqual(normalise_platform("netgear"), "")
+
+    def test_a_blank_platform_is_detected_and_reported(self):
+        network = default_lab()
+        with network:
+            entries = [
+                InventoryEntry(name=row["name"], host=row["host"], port=row["port"],
+                               platform="", community=row["community"])
+                for row in network.entries()
+            ]
+            run = run_checks(entries, timeout=0.5, retries=0, inventory_label="lab")
+        by = {switch.name: switch for switch in run.switches}
+        self.assertEqual(by["CORE-SW1"].platform_detected, "cisco")
+        self.assertEqual(by["CORE-SW1"].platform, "cisco")
+        self.assertEqual(by["SPA-SW"].platform_detected, "aruba-cx")
+        self.assertIn("sysDescr", by["BAR-SW"].platform_source)
+
+
+class PreflightTests(unittest.TestCase):
+    def rows(self):
+        network = default_lab()
+        with network:
+            entries = [InventoryEntry(**row) for row in network.entries()]
+            return {row.name: row for row in preflight(entries, timeout=0.4, retries=0)}
+
+    def test_a_healthy_switch_is_ok_and_names_its_table(self):
+        rows = self.rows()
+        self.assertEqual(rows["CORE-SW1"].verdict, "OK")
+        self.assertEqual(rows["CORE-SW1"].fdb_table, "Q-BRIDGE dot1qTpFdbTable")
+        self.assertTrue(rows["CORE-SW1"].fdb_readable)
+
+    def test_an_old_procurve_that_only_answers_dot1d_is_still_ok(self):
+        rows = self.rows()
+        self.assertEqual(rows["BAR-SW"].verdict, "OK")
+        self.assertEqual(rows["BAR-SW"].fdb_table, "BRIDGE dot1dTpFdbTable")
+
+    def test_a_switch_with_no_forwarding_table_warns(self):
+        rows = self.rows()
+        self.assertEqual(rows["SPA-SW"].verdict, "WARN")
+        self.assertIn("no forwarding table", rows["SPA-SW"].error)
+
+    def test_a_dead_switch_fails_with_a_reason(self):
+        rows = self.rows()
+        self.assertEqual(rows["POOL-SW"].verdict, "FAIL")
+        self.assertIn("no answer", rows["POOL-SW"].error)
+
+    def test_the_preflight_command_reports_and_exits_non_zero(self):
+        from swhealth.__main__ import main
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = main(["preflight", "--simulate", "--no-color"])
+        text = output.getvalue()
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL", text)
+        self.assertIn("3 OK, 1 warning, 1 failed", text)
+
+    def test_where_falls_back_to_dot1d_on_the_old_procurve(self):
+        network = default_lab()
+        with network:
+            entries = [InventoryEntry(**row) for row in network.entries()]
+            result = where("10.6.1.5", entries, mac_override="AABBCC001122",
+                           timeout=0.4, retries=0, identify_device=False)
+        self.assertEqual(result.answer.switch, "BAR-SW")
+        self.assertEqual(result.answer.if_name, "1/2")
+        self.assertEqual(result.answer.source, "BRIDGE dot1dTpFdbTable")
+        self.assertEqual(result.answer.vlan_id, "")
 
 
 class HelperTests(unittest.TestCase):
