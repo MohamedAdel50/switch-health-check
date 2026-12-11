@@ -21,6 +21,26 @@ def _paint(text, code, color):
     return "%s%s%s" % (code, text, RESET) if color else text
 
 
+def _security_label(run):
+    """What to say about the credentials in the header: never the secret itself."""
+    kinds = set()
+    for switch in getattr(run, "switches", []):
+        label = getattr(switch, "credential_label", "") or ""
+        if "authPriv" in label:
+            kinds.add("SNMPv3 authPriv")
+        elif "authNoPriv" in label:
+            kinds.add("SNMPv3 authNoPriv")
+        elif "noAuthNoPriv" in label:
+            kinds.add("SNMPv3 noAuthNoPriv")
+        elif "v2c" in label:
+            kinds.add("v2c (last resort)")
+    if not kinds:
+        return "read-only SNMP"
+    if len(kinds) == 1:
+        return kinds.pop()
+    return "mixed: " + ", ".join(sorted(kinds))
+
+
 def _stamp(moment):
     return moment.strftime("%Y-%m-%d %H:%M")
 
@@ -94,7 +114,7 @@ def render_console(run, color=False):
     lines.append(_paint(header, BOLD, color))
     lines.append(
         "%s   timeout %gs   retries %d   %s"
-        % (_stamp(run.started_at), run.timeout, run.retries, "SNMP v2c read-only")
+        % (_stamp(run.started_at), run.timeout, run.retries, _security_label(run))
     )
     if run.simulated:
         lines.append(
@@ -225,7 +245,7 @@ def render_lookup(info, color=False, simulated=False):
     simulated = simulated or bool(getattr(info, "simulated", False))
     lines = []
     lines.append(_paint("Device lookup - %s  %s" % (info.name, info.address), BOLD, color))
-    lines.append("%s   SNMP v2c read-only   short TCP timeouts" % _stamp(datetime.now()))
+    lines.append("%s   read-only   short TCP timeouts" % _stamp(datetime.now()))
     if simulated:
         lines.append(
             _paint(
@@ -462,7 +482,7 @@ def render_preflight(rows, inventory="inventory.csv", color=False):
     color = bool(color)
     lines = []
     lines.append(_paint("Preflight - %d switch(es) from %s" % (len(rows), inventory), BOLD, color))
-    lines.append("%s   SNMP v2c read-only" % _stamp(datetime.now()))
+    lines.append("%s   read-only SNMP" % _stamp(datetime.now()))
     lines.append("")
     ok = warn = fail = 0
     for row in rows:
