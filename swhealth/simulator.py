@@ -74,6 +74,9 @@ ENTITY_MFG_NAME = "1.3.6.1.2.1.47.1.1.1.1.12"
 ENTITY_MODEL_NAME = "1.3.6.1.2.1.47.1.1.1.1.13"
 ENTITY_IS_FRU = "1.3.6.1.2.1.47.1.1.1.1.16"
 
+DOT1D_TP_FDB_ADDRESS = "1.3.6.1.2.1.17.4.3.1.1"
+DOT1D_TP_FDB_PORT = "1.3.6.1.2.1.17.4.3.1.2"
+DOT1D_TP_FDB_STATUS = "1.3.6.1.2.1.17.4.3.1.3"
 DOT1D_BASE_PORT_IF_INDEX = "1.3.6.1.2.1.17.1.4.1.2"
 DOT1Q_TP_FDB_PORT = "1.3.6.1.2.1.17.7.1.2.2.1.2"
 DOT1Q_TP_FDB_STATUS = "1.3.6.1.2.1.17.7.1.2.2.1.3"
@@ -142,10 +145,13 @@ class SimulatedSwitch:
         pvids=None,
         fdb=None,
         expose_bridge_mib=True,
+        expose_qbridge=True,
         arp_table=None,
+        platform="",
     ):
         self.name = name
         self.vendor = vendor
+        self.platform = platform or ("cisco" if vendor == "cisco" else "aruba-procurve")
         self.sys_descr = sys_descr or self._default_descr(vendor)
         self.location = location
         self.uptime_seconds = uptime_seconds
@@ -169,6 +175,8 @@ class SimulatedSwitch:
         self.pvids = dict(pvids or {})
         self.fdb = list(fdb or [])
         self.expose_bridge_mib = expose_bridge_mib
+        # Older ArubaOS-Switch builds answer plain dot1dTpFdbTable only.
+        self.expose_qbridge = expose_qbridge
         # ipNetToMediaPhysAddress rows, for the router-ARP path: ip -> mac.
         self.arp_table = dict(arp_table or {})
         self.host = "127.0.0.1"
@@ -285,6 +293,15 @@ class SimulatedSwitch:
         for mac, bridge_port, vlan in self.fdb:
             octets = mac_octets(mac)
             if not octets:
+                continue
+            dot1d_suffix = ".".join(str(part) for part in octets)
+            rows[DOT1D_TP_FDB_ADDRESS + "." + dot1d_suffix] = (
+                TAG_OCTET_STRING, bytes(octets))
+            rows[DOT1D_TP_FDB_PORT + "." + dot1d_suffix] = (
+                TAG_INTEGER, _payload(encode_int(bridge_port)))
+            rows[DOT1D_TP_FDB_STATUS + "." + dot1d_suffix] = (
+                TAG_INTEGER, _payload(encode_int(3)))
+            if not self.expose_qbridge:
                 continue
             suffix = ".".join(str(part) for part in [vlan] + octets)
             rows[DOT1Q_TP_FDB_PORT + "." + suffix] = (
@@ -532,18 +549,18 @@ class SimulatedNetwork:
                 "name": switch.name,
                 "host": switch.host,
                 "port": switch.port,
-                "vendor": switch.vendor,
+                "platform": switch.platform,
                 "community": switch.community,
             }
             for switch in self.switches
         ]
 
     def write_inventory(self, path):
-        lines = ["name,host,port,vendor,community"]
+        lines = ["name,host,port,platform,community"]
         for switch in self.switches:
             lines.append(
                 "%s,%s,%d,%s,%s"
-                % (switch.name, switch.host, switch.port, switch.vendor, switch.community)
+                % (switch.name, switch.host, switch.port, switch.platform, switch.community)
             )
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
             handle.write("\n".join(lines) + "\n")
@@ -636,10 +653,36 @@ def default_lab():
                 "SPA-SW",
                 vendor="aruba",
                 location="Spa - back office",
+                sys_descr=(
+                    "ArubaOS-CX FL.10.06.0010 (build FL.10.06.0010) "
+                    "on Aruba 6300M 48G Class4 PoE 4SFP+ Switch"
+                ),
                 uptime_seconds=180,
                 ports=spa_ports,
-                model_name="JL262A",
+                model_name="JL762A",
                 serial="CN8AKY1H2P",
+                platform="aruba-cx",
+                expose_bridge_mib=False,
+            ),
+            SimulatedSwitch(
+                "BAR-SW",
+                vendor="aruba",
+                sys_descr=(
+                    "HP ProCurve J9773A 2530-24G-PoE+-4SFP+ Switch, revision "
+                    "YA.15.16.0008, ROM YA.15.12.0001 (/ws/swbuildm/rel_yosemite_qaoff/"
+                    "code/builds/YA.15.16.0008)"
+                ),
+                location="Bar - service corridor",
+                uptime_seconds=20 * 24 * 3600,
+                ports=[
+                    SimulatedPort("1/1", "Bar printer"),
+                    SimulatedPort("1/2", "Bar POS"),
+                    SimulatedPort("1/3", "Bar AP"),
+                ],
+                expose_qbridge=False,
+                vlan_names={20: "STAFF"},
+                pvids={1: 20, 2: 20, 3: 20},
+                fdb=[("AA:BB:CC:00:11:22", 2, 20)],
             ),
             SimulatedSwitch(
                 "POOL-SW",
