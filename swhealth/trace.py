@@ -189,7 +189,12 @@ def ask_switch(entry, mac, timeout=2.0, retries=1, vendor_fdb_oid=""):
     """Does this switch know where the MAC is? Never raises."""
     answer = PortAnswer(switch=entry.name, host=entry.host,
                         vendor=getattr(entry, "platform", "") or entry.vendor, mac=mac)
-    client = SnmpClient(entry.host, entry.community, entry.port, timeout=timeout, retries=retries)
+    try:
+        client = entry.client(timeout=timeout, retries=retries)
+    except Exception as exc:
+        answer.readable = False
+        answer.error = str(exc)
+        return answer
     try:
         table, source = read_fdb(client, vendor_fdb_oid)
         answer.source = source
@@ -235,17 +240,26 @@ def ask_switch(entry, mac, timeout=2.0, retries=1, vendor_fdb_oid=""):
         client.close()
 
 
-def router_arp_mac(router_ip, target_ip, community="public", port=161, timeout=2.0, retries=1):
+def router_arp_mac(router_ip, target_ip, community="", port=161, timeout=2.0, retries=1,
+                   credentials=None):
     """Read a router's ARP table over SNMP (ipNetToMediaPhysAddress)."""
     oid = "1.3.6.1.2.1.4.22.1.2"
-    client = SnmpClient(router_ip, community, port, timeout=timeout, retries=retries)
+    if credentials is not None and getattr(credentials, "is_v3", False):
+        from .snmpv3 import SnmpV3Client
+        client = SnmpV3Client(router_ip, credentials, port, timeout=timeout, retries=retries)
+    else:
+        community = community or getattr(credentials, "community", "")
+        if not community:
+            return "", "router %s: no credentials for it (add one to the credentials file)" % router_ip
+        client = SnmpClient(router_ip, community, port, timeout=timeout, retries=retries)
     try:
         rows = client.walk(oid, raw=True)
     except SnmpError as exc:
         return "", "router %s: %s" % (router_ip, exc)
     finally:
         client.close()
-    for row_oid, _tag, value in rows:  # value is the raw payload bytes
+    for row in rows:  # raw mode: (oid, tag, decoded value, payload bytes)
+        row_oid, value = row[0], row[-1]
         suffix = row_oid[len(oid) + 1:]
         parts = suffix.split(".")
         if len(parts) != 5:
@@ -262,7 +276,7 @@ def router_arp_mac(router_ip, target_ip, community="public", port=161, timeout=2
     return "", "router %s ARP table has no entry for %s" % (router_ip, target_ip)
 
 
-def where(ip, entries, router=None, router_community="public", mac_override="", timeout=2.0,
+def where(ip, entries, router=None, router_community="", mac_override="", timeout=2.0,
           retries=1, port_timeout=0.6, simulate=False, identify_device=True, vendor_fdb_oid=""):
     """Resolve an IP to switch, port and VLAN, with the evidence."""
     result = WhereResult(ip=ip, simulated=simulate)
@@ -276,14 +290,17 @@ def where(ip, entries, router=None, router_community="public", mac_override="", 
         # community from there; otherwise assume the standard port.
         router_port = 161
         community = router_community
+        router_credentials = None
         for entry in entries:
             if entry.host == router:
                 router_port = entry.port
-                if router_community == "public":
+                router_credentials = getattr(entry, "credentials", None)
+                if not router_community:
                     community = entry.community
                 break
         mac, detail = router_arp_mac(
-            router, ip, community, port=router_port, timeout=timeout, retries=retries
+            router, ip, community, port=router_port, timeout=timeout, retries=retries,
+            credentials=router_credentials,
         )
         result.mac_source = "the router's ARP table (%s)" % router if mac else ""
         result.mac_detail = detail
@@ -307,7 +324,7 @@ def where(ip, entries, router=None, router_community="public", mac_override="", 
 
     if identify_device:
         result.identity = investigate(
-            InventoryEntry(name=ip, host=ip, community="public"),
+            InventoryEntry(name=ip, host=ip),
             timeout=timeout, retries=retries, port_timeout=port_timeout, simulate=simulate,
         )
 
@@ -368,7 +385,11 @@ class PreflightRow:
 def preflight_switch(entry, timeout=2.0, retries=1, vendor_fdb_oid=""):
     """Can I reach this switch, and can I read the tables the tool needs?"""
     row = PreflightRow(name=entry.name, host=entry.host, platform=entry.platform)
-    client = SnmpClient(entry.host, entry.community, entry.port, timeout=timeout, retries=retries)
+    try:
+        client = entry.client(timeout=timeout, retries=retries)
+    except Exception as exc:
+        row.error = str(exc)
+        return row
     try:
         scalars = client.get(["1.3.6.1.2.1.1.1.0", "1.3.6.1.2.1.1.5.0"])
         descr = str(scalars[0][2] or "")
