@@ -15,6 +15,8 @@ at all.
 from __future__ import annotations
 
 import bisect
+import http.server
+import re
 import socket
 import threading
 import time
@@ -29,6 +31,7 @@ from .snmp import (
     TAG_INTEGER,
     TAG_NO_SUCH_OBJECT,
     TAG_OCTET_STRING,
+    TAG_OID,
     TAG_SEQUENCE,
     TAG_TIMETICKS,
     decode_int,
@@ -58,6 +61,24 @@ IF_OUT_ERRORS = "1.3.6.1.2.1.2.2.1.20"
 IF_NAME = "1.3.6.1.2.1.31.1.1.1.1"
 IF_HIGH_SPEED = "1.3.6.1.2.1.31.1.1.1.15"
 IF_ALIAS = "1.3.6.1.2.1.31.1.1.1.18"
+
+ENTITY_DESCR = "1.3.6.1.2.1.47.1.1.1.1.2"
+ENTITY_VENDOR_TYPE = "1.3.6.1.2.1.47.1.1.1.1.3"
+ENTITY_CONTAINED_IN = "1.3.6.1.2.1.47.1.1.1.1.4"
+ENTITY_CLASS = "1.3.6.1.2.1.47.1.1.1.1.5"
+ENTITY_NAME = "1.3.6.1.2.1.47.1.1.1.1.7"
+ENTITY_HARDWARE_REV = "1.3.6.1.2.1.47.1.1.1.1.8"
+ENTITY_SOFTWARE_REV = "1.3.6.1.2.1.47.1.1.1.1.10"
+ENTITY_SERIAL = "1.3.6.1.2.1.47.1.1.1.1.11"
+ENTITY_MFG_NAME = "1.3.6.1.2.1.47.1.1.1.1.12"
+ENTITY_MODEL_NAME = "1.3.6.1.2.1.47.1.1.1.1.13"
+ENTITY_IS_FRU = "1.3.6.1.2.1.47.1.1.1.1.16"
+
+DOT1D_BASE_PORT_IF_INDEX = "1.3.6.1.2.1.17.1.4.1.2"
+DOT1Q_TP_FDB_PORT = "1.3.6.1.2.1.17.7.1.2.2.1.2"
+DOT1Q_TP_FDB_STATUS = "1.3.6.1.2.1.17.7.1.2.2.1.3"
+DOT1Q_VLAN_STATIC_NAME = "1.3.6.1.2.1.17.7.1.4.3.1.1"
+DOT1Q_PVID = "1.3.6.1.2.1.17.7.1.4.5.1.1"
 
 ADMIN_UP, ADMIN_DOWN = 1, 2
 OPER_UP, OPER_DOWN = 1, 2
@@ -114,6 +135,14 @@ class SimulatedSwitch:
         advertise_if_name=True,
         advertise_if_alias=True,
         supports_bulk=True,
+        serial=None,
+        model_name=None,
+        expose_entity_mib=True,
+        vlan_names=None,
+        pvids=None,
+        fdb=None,
+        expose_bridge_mib=True,
+        arp_table=None,
     ):
         self.name = name
         self.vendor = vendor
@@ -128,6 +157,20 @@ class SimulatedSwitch:
         # Old firmware that refuses GETBULK. The client must fall back to
         # plain GETNEXT instead of failing the switch.
         self.supports_bulk = supports_bulk
+        # ENTITY-MIB. Real switches report the chassis serial here; some older
+        # builds do not implement the table at all, which is why the lookup
+        # has to cope with "not reported".
+        self.expose_entity_mib = expose_entity_mib
+        self.serial = serial or _fake_serial(name)
+        self.model_name = model_name or _default_model_name(self.sys_descr)
+        # Bridge tables: VLAN names, port PVIDs, and the forwarding database.
+        # fdb rows are (mac, bridge_port, vlan_id).
+        self.vlan_names = dict(vlan_names or {})
+        self.pvids = dict(pvids or {})
+        self.fdb = list(fdb or [])
+        self.expose_bridge_mib = expose_bridge_mib
+        # ipNetToMediaPhysAddress rows, for the router-ARP path: ip -> mac.
+        self.arp_table = dict(arp_table or {})
         self.host = "127.0.0.1"
         self.port = 0
         self.started_at = time.monotonic()
@@ -204,7 +247,114 @@ class SimulatedSwitch:
                     TAG_GAUGE32,
                     _payload(encode_uint(port.speed_mbps, TAG_GAUGE32)),
                 )
+        if self.expose_entity_mib:
+            rows.update(self.entity_table())
+        if self.expose_bridge_mib:
+            rows.update(self.bridge_table())
+        if self.arp_table:
+            rows.update(self.arp_table_rows())
         return rows
+
+    def arp_table_rows(self):
+        rows = {}
+        for address, mac in self.arp_table.items():
+            octets = [int(part) for part in address.split(".")]
+            if len(octets) != 4:
+                continue
+            suffix = ".".join(["1"] + [str(octet) for octet in octets])
+            rows["1.3.6.1.2.1.4.22.1.2." + suffix] = (
+                TAG_OCTET_STRING,
+                bytes(int(mac.replace(":", "")[i:i + 2], 16) for i in range(0, 12, 2)),
+            )
+        return rows
+
+    def bridge_table(self):
+        """BRIDGE and Q-BRIDGE rows: port mapping, VLAN names, PVIDs, FDB."""
+        rows = {}
+        for bridge_port, vlan in self.pvids.items():
+            rows[DOT1Q_PVID + "." + str(bridge_port)] = (
+                TAG_GAUGE32, _payload(encode_uint(vlan, TAG_GAUGE32)))
+        for vlan, name in self.vlan_names.items():
+            rows[DOT1Q_VLAN_STATIC_NAME + "." + str(vlan)] = (
+                TAG_OCTET_STRING, str(name).encode("utf-8"))
+        for index in range(1, len(self.ports) + 1):
+            # Bridge port N is ifIndex N on these devices, which is what real
+            # switches normally report too.
+            rows[DOT1D_BASE_PORT_IF_INDEX + "." + str(index)] = (
+                TAG_INTEGER, _payload(encode_int(index)))
+        for mac, bridge_port, vlan in self.fdb:
+            octets = mac_octets(mac)
+            if not octets:
+                continue
+            suffix = ".".join(str(part) for part in [vlan] + octets)
+            rows[DOT1Q_TP_FDB_PORT + "." + suffix] = (
+                TAG_INTEGER, _payload(encode_int(bridge_port)))
+            rows[DOT1Q_TP_FDB_STATUS + "." + suffix] = (
+                TAG_INTEGER, _payload(encode_int(3)))
+        return rows
+
+    def entity_table(self):
+        """ENTITY-MIB rows: the chassis, plus one module that is not the chassis.
+
+        The second entry is there on purpose: it proves the lookup picks the
+        chassis and not simply the first serial number it finds.
+        """
+        entries = [
+            # index, descr, class, contained_in, name, serial, model, is_fru
+            (1, self.model_name + " chassis", 3, 0, "Chassis", self.serial, self.model_name, 2),
+            (1001, "Power supply 1", 9, 1, "PS 1", self.serial + "-PS1", "", 1),
+        ]
+        rows = {}
+        for index, descr, klass, contained, name, serial, model, is_fru in entries:
+            suffix = str(index)
+            rows[ENTITY_DESCR + "." + suffix] = (TAG_OCTET_STRING, descr.encode("utf-8"))
+            rows[ENTITY_VENDOR_TYPE + "." + suffix] = (
+                TAG_OID,
+                _payload(encode_oid("1.3.6.1.4.1.9.12.3.1.3.1")),
+            )
+            rows[ENTITY_CONTAINED_IN + "." + suffix] = (
+                TAG_INTEGER, _payload(encode_int(contained)))
+            rows[ENTITY_CLASS + "." + suffix] = (TAG_INTEGER, _payload(encode_int(klass)))
+            rows[ENTITY_NAME + "." + suffix] = (TAG_OCTET_STRING, name.encode("utf-8"))
+            rows[ENTITY_HARDWARE_REV + "." + suffix] = (TAG_OCTET_STRING, b"V03")
+            rows[ENTITY_SOFTWARE_REV + "." + suffix] = (TAG_OCTET_STRING, b"15.2(7)E3")
+            rows[ENTITY_SERIAL + "." + suffix] = (TAG_OCTET_STRING, serial.encode("utf-8"))
+            rows[ENTITY_MFG_NAME + "." + suffix] = (TAG_OCTET_STRING, self.vendor.encode("utf-8"))
+            rows[ENTITY_MODEL_NAME + "." + suffix] = (TAG_OCTET_STRING, model.encode("utf-8"))
+            rows[ENTITY_IS_FRU + "." + suffix] = (TAG_INTEGER, _payload(encode_int(is_fru)))
+        return rows
+
+
+def mac_octets(mac):
+    digits = "".join(char for char in str(mac) if char.isalnum()).upper()
+    if len(digits) != 12:
+        return []
+    return [int(digits[index:index + 2], 16) for index in range(0, 12, 2)]
+
+
+def _fake_serial(name):
+    """A serial that is obviously fake but stable for a given device name."""
+    import hashlib
+
+    digest = hashlib.sha1(name.encode("utf-8")).hexdigest().upper()[:6]
+    stem = "".join(char for char in name.upper() if char.isalnum())[:6]
+    return "SIM%s%s" % (stem, digest)
+
+
+def _default_model_name(sys_descr):
+    match = re.search(r"MODEL:\s*([A-Za-z0-9+\-/]+)", sys_descr or "")
+    if match:
+        return match.group(1)
+    match = re.search(r"Cisco IOS Software,\s*([A-Za-z0-9\-]+)\s*Software", sys_descr or "")
+    if match:
+        return match.group(1)
+    match = re.search(r"^Aruba\s+([A-Za-z0-9+\-/]+)", sys_descr or "")
+    if match:
+        return match.group(1)
+    match = re.search(r"HP ProCurve\s+([A-Za-z0-9\-]+)", sys_descr or "")
+    if match:
+        return match.group(1)
+    return "SIM-MODEL"
 
 
 def _payload(encoded_tlv: bytes) -> bytes:
@@ -421,10 +571,10 @@ def default_lab():
         SimulatedPort("1/3", "Lobby AP"),
         SimulatedPort("1/4", "POS terminal"),
         SimulatedPort("1/5", "Old office PC", admin=ADMIN_DOWN, oper=OPER_DOWN),
-        SimulatedPort("1/6", "Housekeeping AP"),
+        SimulatedPort("1/6", "Housekeeping AP", admin=ADMIN_UP, oper=OPER_DOWN),
         SimulatedPort("1/7", "Meeting room AP", in_errors=1180, error_rate_per_second=12.0),
         SimulatedPort("1/8", "Kitchen printer"),
-        SimulatedPort("1/9", "Elevator camera", admin=ADMIN_UP, oper=OPER_DOWN),
+        SimulatedPort("1/9", "Elevator camera"),
         SimulatedPort("1/10", "Bar AP"),
         SimulatedPort("1/11", "Manager PC", in_errors=42),
         SimulatedPort("1/12", "Spare", admin=ADMIN_DOWN, oper=OPER_DOWN),
@@ -450,6 +600,12 @@ def default_lab():
                 location="Server room - rack 1",
                 uptime_seconds=45 * 24 * 3600 + 3 * 3600 + 12 * 60,
                 ports=core_ports,
+                model_name="WS-C2960X-24TS-L",
+                serial="FOC2411X0AB",
+                arp_table={"10.6.120.156": "44:19:B6:1A:2B:3C"},
+                vlan_names={1: "MGMT", 20: "STAFF", 120: "Guest-CCTV"},
+                pvids={1: 1, 2: 20, 3: 20, 4: 20, 5: 120, 6: 20, 7: 20, 8: 20, 9: 20},
+                fdb=[("00:1B:78:AB:CD:EF", 4, 20)],
             ),
             SimulatedSwitch(
                 "FLOOR2-SW",
@@ -466,6 +622,15 @@ def default_lab():
                 # The tool has to fall back to ifDescr, which the tests check.
                 advertise_if_name=False,
                 advertise_if_alias=True,
+                expose_entity_mib=False,
+                vlan_names={1: "MGMT", 10: "GUEST-WIFI", 20: "STAFF", 120: "Guest-CCTV"},
+                pvids={1: 20, 2: 20, 3: 20, 4: 20, 5: 20, 6: 10, 7: 10, 8: 20,
+                       9: 120, 10: 10, 11: 20, 12: 20},
+                fdb=[
+                    ("44:19:B6:1A:2B:3C", 9, 120),
+                    ("3C:52:82:11:22:33", 2, 20),
+                    ("A4:C3:61:0F:8D:21", 7, 10),
+                ],
             ),
             SimulatedSwitch(
                 "SPA-SW",
@@ -473,6 +638,8 @@ def default_lab():
                 location="Spa - back office",
                 uptime_seconds=180,
                 ports=spa_ports,
+                model_name="JL262A",
+                serial="CN8AKY1H2P",
             ),
             SimulatedSwitch(
                 "POOL-SW",
@@ -484,3 +651,112 @@ def default_lab():
             ),
         ]
     )
+
+
+# --------------------------------------------------------------------------
+# Fake non-SNMP devices, so `lookup --simulate` can show a camera and a device
+# that answers nothing useful without needing a real network.
+# --------------------------------------------------------------------------
+
+
+class _FakeHttp(threading.Thread):
+    """A tiny web server with a chosen title and Server header."""
+
+    def __init__(self, title, server="webs"):
+        super().__init__(daemon=True)
+        page = (
+            "<html><head><title>%s</title></head><body><h1>%s</h1>"
+            "<form><input name=username><input name=password type=password></form>"
+            "</body></html>" % (title, title)
+        ).encode("utf-8")
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            server_version = server
+            sys_version = ""
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(page)))
+                self.end_headers()
+                self.wfile.write(page)
+
+            def log_message(self, *_args):
+                pass
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.httpd.server_address[1]
+
+    def run(self):
+        self.httpd.serve_forever(poll_interval=0.1)
+
+    def stop(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+class _FakeTcp(threading.Thread):
+    """An open TCP port that says nothing, like a camera's RTSP port."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(5)
+        self.port = self.sock.getsockname()[1]
+        self._stop_event = threading.Event()
+
+    def run(self):
+        self.sock.settimeout(0.2)
+        while not self._stop_event.is_set():
+            try:
+                connection, _address = self.sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                connection.close()
+            except OSError:
+                pass
+
+    def stop(self):
+        self._stop_event.set()
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+class LookupLab:
+    """Two fake non-SNMP devices: a camera and something anonymous."""
+
+    def __init__(self):
+        self.targets = {}
+        self._parts = []
+
+    def __enter__(self):
+        camera_page = _FakeHttp("Hikvision Network Camera - Login", server="webs")
+        rtsp = _FakeTcp()
+        hik_port = _FakeTcp()
+        anonymous = _FakeTcp()
+        for part in (camera_page, rtsp, hik_port, anonymous):
+            part.start()
+            self._parts.append(part)
+        self.targets["CAM-LOBBY"] = {
+            "host": "127.0.0.1",
+            "port_map": {80: camera_page.port, 554: rtsp.port, 8000: hik_port.port},
+        }
+        self.targets["UNKNOWN-DEVICE"] = {
+            "host": "127.0.0.1",
+            "port_map": {80: anonymous.port},
+        }
+        return self
+
+    def __exit__(self, *_exc):
+        for part in self._parts:
+            part.stop()
+
+    def names(self):
+        return sorted(self.targets)
