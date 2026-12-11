@@ -256,7 +256,7 @@ def run_where(argv):
                 )
                 result.identity = investigate(
                     InventoryEntry(**[row for row in network.entries() if row["name"] == target.name][0]),
-                    timeout=0.4, retries=0, simulate=True,
+                    timeout=0.4, retries=0, simulate=True, port_map={},
                 )
             else:
                 print("error: no simulated device called %r. Try one of: %s"
