@@ -70,6 +70,20 @@ Then confirm from the laptop before running anything else:
 python -m swhealth preflight --inventory inventory.csv
 ```
 
+## What it does not do
+
+- **It has never been run against a real switch.** Every test in this
+  repository runs against the built-in simulator, over real SNMP over real UDP.
+  The first run on the property may still surface something the simulator
+  cannot: a community string, a VLAN, an ACL, an odd `ifIndex`, a firmware
+  quirk.
+- It does not change anything on a device. Every request is a read.
+- It does not discover switches, keep history, or send alerts. You supply the
+  inventory, and each run is a snapshot.
+- It does not read vendor-private data: no CPU, temperature, PoE budget or
+  spanning-tree state.
+- It does not talk SNMPv3, so the community string travels unencrypted.
+
 ## What you need
 
 - Python 3.10 or newer (`python --version`). Nothing to install with pip.
