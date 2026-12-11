@@ -211,7 +211,7 @@ def is_under(oid: str, base: str) -> bool:
 class SnmpClient:
     """One client per switch. Reuses one UDP socket for the whole poll."""
 
-    def __init__(self, host, community="public", port=161, timeout=2.0, retries=1):
+    def __init__(self, host, community="", port=161, timeout=2.0, retries=1):
         self.host = host
         self.community = community
         self.port = int(port)
