@@ -10,7 +10,7 @@ Windows.
 
 ```
 Switch health check - 4 switch(es) from inventory.csv
-2026-12-11 21:02   timeout 2s   retries 1   SNMP v2c read-only
+2026-12-11 21:02   timeout 2s   retries 1   SNMPv3 authPriv
 
 NEEDS ATTENTION (5)
   [!] POOL-SW        unreachable - no answer in 2s after 2 tries
@@ -20,55 +20,159 @@ NEEDS ATTENTION (5)
   [!] SPA-SW         rebooted - uptime 3m 0s
 ```
 
-## Enable read-only SNMP on the switches (do this once)
+## Enable read-only SNMPv3 on the switches (do this once)
 
-The tool needs nothing but a read-only SNMP v2c community string. These are the
-exact commands, in configuration mode.
+The tool talks SNMPv3 with authentication and privacy (`authPriv`): the password
+is never sent in the clear and the replies are encrypted. Nothing here gives
+write access.
+
+Two values go into every command below. Pick them once and keep them out of
+chats and out of any file that git tracks:
+
+- an **auth passphrase**, at least 8 characters
+- a **privacy passphrase**, at least 8 characters, different from the first
+
+The tool defaults to `sha256` for authentication and `aes128` for privacy. If a
+switch rejects `sha256`, use `sha` (SHA-1) there and set `"auth_protocol":
+"sha1"` for that switch in the credentials file.
+
+Syntax differs between firmware versions on all three platforms. If a line is
+rejected, put the switch in that configuration mode and type `?` to see what
+your version accepts. Nothing below changes forwarding: it adds a read-only
+user and, on Cisco, an access list that limits it to your laptop.
 
 **Cisco IOS and IOS-XE** (Catalyst 2960, 3560, 9200, 9300):
 
 ```
 conf t
-snmp-server community hotelro RO
+snmp-server view SWHEALTH iso included
+snmp-server group SWHEALTH v3 priv read SWHEALTH access 90
+access-list 90 permit 10.20.0.50
+snmp-server user swhealth-ro SWHEALTH v3 auth sha AUTH-PASSPHRASE priv aes 128 PRIV-PASSPHRASE
 snmp-server location Server room rack 1
 snmp-server contact it@yourhotel
 end
 write memory
 ```
 
-`RO` is read-only. Check it with `show snmp community`.
+`v3 priv` is authPriv: authentication and encryption. `read SWHEALTH` with the
+`iso` view is read-only for every object. Replace `10.20.0.50` with the
+supervisor's laptop. Check it with `show snmp user` and `show snmp group`.
 
 **ArubaOS-Switch** (ProCurve 2530, 2920, 2930, 3810):
 
 ```
 configure terminal
-snmp-server community "hotelro" operator
-snmp-server location "IDF floor 2"
-snmp-server contact "IT"
+snmpv3 enable
+snmpv3 user "swhealth-ro" auth sha "AUTH-PASSPHRASE" priv aes "PRIV-PASSPHRASE"
+snmpv3 group operatorpriv user "swhealth-ro" sec-model ver3
 write memory
 ```
 
-`operator` is the read-only level; `manager` is read-write and the tool does
-not need it. The quotes are part of the syntax on this platform. Check it with
-`show snmp-server community`.
+`operatorpriv` is the read-only group with authentication and privacy;
+`managerpriv` is read-write and the tool does not need it. The quotes are part
+of the syntax on this platform. `snmpv3 enable` asks a couple of questions the
+first time; answer them, then run the rest. Check it with `show snmpv3 user`.
 
 **ArubaOS-CX** (6000, 6300, 8320):
 
 ```
 configure terminal
-snmp-server community hotelro
+snmpv3 user swhealth-ro auth sha auth-pass AUTH-PASSPHRASE priv aes priv-pass PRIV-PASSPHRASE
+snmpv3 user swhealth-ro security-level auth-priv
 end
 write memory
 ```
 
-On CX a community created this way is read-only. Check it with
-`show snmp-server community`.
+A user created this way is read-only; write access needs an `snmpv3 group`
+entry, and the tool does not need one. Check it with `show snmpv3 user`.
 
 Then confirm from the laptop before running anything else:
 
 ```
-python -m swhealth preflight --inventory inventory.csv
+python -m swhealth check-creds --inventory inventory.csv
 ```
+
+### v2c: last resort only, with a warning
+
+SNMPv2c sends one shared string, in the clear, on every request, and anyone who
+sees it once can read every switch that uses it. Use it only for a switch whose
+firmware cannot do SNMPv3, and only on a management VLAN.
+
+```
+! Cisco IOS / IOS-XE - last resort
+snmp-server community READ-ONLY-STRING RO 90
+
+! ArubaOS-Switch - last resort
+snmp-server community "READ-ONLY-STRING" operator
+
+! ArubaOS-CX - last resort
+snmp-server community READ-ONLY-STRING
+```
+
+The string goes in the credentials file with `"security_level": "v2c"`, never in
+the inventory CSV. The report marks those switches `v2c (last resort)` so you
+can see which ones are still on it.
+
+## Where the credentials live (and never live)
+
+The passphrases live in one file on the management laptop, or in environment
+variables. They never live in the inventory CSV, in this repository, or in a
+chat message.
+
+1. Copy `credentials.example.json` to `snmp-credentials.json`.
+2. Fill in the real passphrases. The file is already in `.gitignore`.
+3. Put the switch addresses in `inventory.csv` (copied from
+   `inventory.example.csv`) with a `credential` column naming the entry.
+
+```
+{
+  "switches": {
+    "CORE-SW1": {
+      "username": "swhealth-ro",
+      "security_level": "authPriv",
+      "auth_protocol": "sha256",
+      "auth_passphrase": "the real one",
+      "priv_protocol": "aes128",
+      "priv_passphrase": "the other real one"
+    },
+    "*": { "username": "swhealth-ro", "auth_passphrase": "...", "priv_passphrase": "..." }
+  }
+}
+```
+
+A `*` entry covers every switch that has no entry of its own. Instead of a file
+you can use environment variables, one set per switch name:
+
+```
+set SWH_CORE_SW1_USERNAME=swhealth-ro
+set SWH_CORE_SW1_AUTH_PASSPHRASE=...
+set SWH_CORE_SW1_PRIV_PASSPHRASE=...
+```
+
+or point `SWHEALTH_CREDENTIALS` at a file somewhere else.
+
+The tool refuses to run when:
+
+- the credentials file is **tracked by git** (`git ls-files` finds it), because
+  that means the passphrases are in a commit. It tells you to run
+  `git rm --cached` and to rotate them on the switches.
+- a passphrase is still a placeholder from the example file.
+- an inventory CSV has a `community`, `passphrase` or similar column.
+
+**Keep the inventory and the credentials on the management machine, never in a chat or a public repo.**
+
+## Check the credentials before anything else (`check-creds`)
+
+```
+python -m swhealth check-creds --inventory inventory.csv
+```
+
+One line per switch: `OK` when it answered over SNMPv3 authPriv, `V2C` when it
+only answered over v2c (the last-resort path), `FAILED` when it did not answer,
+and `MISSING` when there is no credential entry for that switch. It prints the
+username, the protocols and `***` where a passphrase would be. Exit code 1 means
+at least one switch failed.
 
 ## What it does not do
 
@@ -82,14 +186,16 @@ python -m swhealth preflight --inventory inventory.csv
   inventory, and each run is a snapshot.
 - It does not read vendor-private data: no CPU, temperature, PoE budget or
   spanning-tree state.
-- It does not talk SNMPv3, so the community string travels unencrypted.
+- It cannot make an old switch support SNMPv3. Where a switch only speaks v2c,
+  the tool still works, but that switch's shared string travels unencrypted and
+  the report says so.
 
 ## What you need
 
 - Python 3.10 or newer (`python --version`). Nothing to install with pip.
-- An SNMP **read-only** community string on the switches. On Cisco that is
-  usually `snmp-server community <string> RO`; on Aruba it is the SNMPv1/v2c
-  community under `snmp-server community <string> operator`.
+- An SNMPv3 **read-only** user on the switches, with authentication and privacy
+  (see the enable section above). A v2c read-only community still works as a
+  last resort for a switch that cannot do v3.
 - Your laptop able to reach the switches on UDP 161. On most hotel networks the
   management VLAN is where the switches live, so you may need to be on that
   VLAN or on a VPN into it.
@@ -120,14 +226,17 @@ works as an email attachment or on a USB stick.
 ## Against the real switches
 
 1. Copy `inventory.example.csv` to `inventory.csv` and put in your own rows.
-2. Run:
+2. Copy `credentials.example.json` to `snmp-credentials.json` and fill it in.
+3. Run:
 
 ```
 python -m swhealth --inventory inventory.csv --html report.html --csv report.csv
 ```
 
-Inventory columns: `name`, `host`, `platform`, `community`, and optional `port`
-(default 161). Lines starting with `#` are ignored.
+Inventory columns: `name`, `host`, `platform`, `credential`, and optional `port`
+(default 161). Lines starting with `#` are ignored. There is deliberately no
+column for a passphrase or a community: a CSV with one is refused, because
+inventory files get emailed around and committed by accident.
 
 `platform` is `cisco`, `aruba-procurve` (ArubaOS-Switch, the ProCurve line:
 2530, 2920, 2930, 3810) or `aruba-cx` (ArubaOS-CX: 6000, 6300, 8320). Leave it
@@ -139,7 +248,8 @@ talked to. The older `vendor` column with `cisco` or `aruba` still works, and
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `--inventory PATH` | `inventory.csv` | the switch list |
+| `--inventory PATH` | `inventory.csv` | the switch list, addresses only |
+| `--credentials PATH` | `snmp-credentials.json` | where the passphrases are (or set `SWHEALTH_CREDENTIALS`) |
 | `--simulate` | off | ignore the inventory, run against the fake property |
 | `--timeout SECONDS` | 2 | how long to wait for one reply |
 | `--retries N` | 1 | retries per request, so one dead switch costs seconds, not minutes |
@@ -197,7 +307,7 @@ Exit codes: `0` every switch is OK, `1` at least one warning or failure.
 When you have an address and do not know what is on it, skip the inventory:
 
 ```
-python -m swhealth lookup 10.20.0.11 --community hotelro
+python -m swhealth lookup 10.20.0.11 --credentials snmp-credentials.json
 ```
 
 It works down a list of layers and stops as soon as something identifies the
@@ -238,7 +348,7 @@ python -m swhealth lookup CAM-LOBBY --simulate
 python -m swhealth lookup UNKNOWN-DEVICE --simulate
 ```
 
-Options: `--community`, `--port`, `--timeout`, `--retries`,
+Options: `--credentials`, `--port`, `--timeout`, `--retries`,
 `--sample-errors`, `--vendor` (only used when `sysDescr` does not say), and
 `--no-color`.
 
@@ -297,7 +407,7 @@ python -m swhealth where CAM-LOBBY --simulate
 python -m swhealth where CORE-SW1 --simulate
 ```
 
-Options: `--inventory`, `--router`, `--router-community`, `--community`,
+Options: `--inventory`, `--credentials`, `--router`,
 `--timeout`, `--retries`, `--no-color`.
 
 Exit codes: `0` the port was found, `1` it was not, `2` a usage error.
@@ -341,8 +451,8 @@ only physical ports and LAGs are.
   getting them wrong is worse than not having them.
 - **It does not find switches.** You give it the inventory. If a switch is
   missing from the CSV, the report is happy and wrong.
-- **SNMP v2c is cleartext.** The community string travels unencrypted. Use a
-  read-only community, keep management on its own VLAN, and do not reuse a
+- **v2c is cleartext.** On a switch that only speaks v2c, the shared string
+  travels unencrypted. Keep management on its own VLAN, and do not reuse a
   password. SNMPv3 is not implemented.
 - **No history.** Each run is a snapshot. For trending and alerting, point
   Checkmk or Zabbix at the same switches; this tool is for the five-minute
@@ -379,7 +489,7 @@ only physical ports and LAGs are.
 
 ## How it is tested
 
-73 unit tests, standard library `unittest`, no hardware:
+93 unit tests, standard library `unittest`, no hardware:
 
 ```
 python -m unittest discover -s tests -t . -v
@@ -399,6 +509,16 @@ table suffix parsing, a MAC resolving to switch port, VLAN and PVID, an unknown
 MAC being reported as not found with its reason, the router-ARP path, and the
 whole command end to end in the simulator.
 
+For SNMPv3 the suite checks the key derivation against the published RFC 3414
+test vectors (both MD5 and SHA-1, unlocalized and localized) and AES-128 against
+the FIPS-197 vector, then runs a whole health check over v3 against the
+simulator: discovery, authenticated and encrypted GET and GETBULK, a wrong
+passphrase being refused, and an unknown user being named in the error. The
+credential rules have their own tests: a credentials file that git tracks is
+refused, placeholders stop the run, the example file carries placeholders only,
+an inventory with a secret column is refused, `check-creds` prints no
+passphrase, and no file in the repository uses the old shared name.
+
 GitHub Actions runs the same suite on every push, on Python 3.12 and 3.13, then
 runs the tool end to end against the simulator and uploads the sample reports.
 
@@ -406,13 +526,16 @@ runs the tool end to end against the simulator and uploads the sample reports.
 
 ```
 swhealth/snmp.py        BER codec and a small SNMP v2c client (GET/GETNEXT/GETBULK)
+swhealth/snmpv3.py      SNMPv3: USM key derivation, auth digests, AES-128 CFB, the client
+swhealth/credentials.py where the passphrases come from, and how they are kept out of git
 swhealth/collect.py     inventory, polling, port state and the run model
 swhealth/report.py      console report, CSV, self-contained HTML
 swhealth/simulator.py   fake switches on real UDP sockets, plus the demo property
 swhealth/discover.py    what is this IP: ping, ports, MAC/OUI, web banner, verdict
 swhealth/trace.py       where is this IP: ARP, forwarding tables, bridge port, VLAN
 swhealth/__main__.py    command line
-tests/test_swhealth.py  73 tests, all against the simulator
+tests/test_swhealth.py  93 tests, all against the simulator
+credentials.example.json  the shape of the credentials file, placeholders only
 docs/index.html         a sample HTML report, from a simulator run
 ```
 
