@@ -341,29 +341,31 @@ class SnmpClient:
             _tag, oid_raw, inner = read_tlv(varbind, inner)
             value_tag, value_raw, inner = read_tlv(varbind, inner)
             varbinds.append(
-                (decode_oid(oid_raw), value_tag, decode_value(value_tag, value_raw))
+                (decode_oid(oid_raw), value_tag, decode_value(value_tag, value_raw), value_raw)
             )
         return error_status, error_index, varbinds
 
     # -- operations --------------------------------------------------------
-    def _request(self, pdu_tag, oids, non_repeaters=0, max_repetitions=0):
+    def _request(self, pdu_tag, oids, non_repeaters=0, max_repetitions=0, raw=False):
         request_id, message = self._build(pdu_tag, oids, non_repeaters, max_repetitions)
         status, index, varbinds = self._exchange(message, request_id)
         if status:
             name = ERROR_STATUS.get(status, "error %d" % status)
             raise SnmpError("%s (varbind %d)" % (name, index))
-        return varbinds
+        if raw:
+            return [(oid, tag, payload) for oid, tag, _value, payload in varbinds]
+        return [(oid, tag, value) for oid, tag, value, _payload in varbinds]
 
-    def get(self, oids):
-        return self._request(PDU_GET, list(oids))
+    def get(self, oids, raw=False):
+        return self._request(PDU_GET, list(oids), raw=raw)
 
-    def get_next(self, oids):
-        return self._request(PDU_GETNEXT, list(oids))
+    def get_next(self, oids, raw=False):
+        return self._request(PDU_GETNEXT, list(oids), raw=raw)
 
-    def bulk(self, oids, max_repetitions=25):
-        return self._request(PDU_GETBULK, list(oids), 0, max_repetitions)
+    def bulk(self, oids, max_repetitions=25, raw=False):
+        return self._request(PDU_GETBULK, list(oids), 0, max_repetitions, raw=raw)
 
-    def walk(self, base, max_rows=4000):
+    def walk(self, base, max_rows=4000, raw=False):
         """Return [(oid, tag, value), ...] for everything under `base`."""
         base = str(base).strip(".")
         rows = []
@@ -372,9 +374,9 @@ class SnmpClient:
         while len(rows) < max_rows:
             try:
                 if use_bulk:
-                    pairs = self.bulk([current], max_repetitions=25)
+                    pairs = self.bulk([current], max_repetitions=25, raw=raw)
                 else:
-                    pairs = self.get_next([current])
+                    pairs = self.get_next([current], raw=raw)
             except SnmpError:
                 if use_bulk:
                     # Some agents (and a few proxies) refuse GETBULK. Fall back
