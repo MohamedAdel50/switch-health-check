@@ -692,11 +692,12 @@ def write_html(path, run, title="Switch health report"):
     parts.append("<style>%s</style></head><body><div class=\"wrap\">" % STYLE)
     parts.append("<h1>%s</h1>" % html.escape(title))
     parts.append(
-        '<div class="meta">%s &middot; %d switch(es) from %s &middot; timeout %gs, %d retr%s</div>'
+        '<div class="meta">%s &middot; %d switch(es) from %s &middot; %s &middot; timeout %gs, %d retr%s</div>'
         % (
             html.escape(_stamp(run.started_at)),
             len(run.switches),
             html.escape(run.inventory or "inventory"),
+            html.escape(_security_label(run)),
             run.timeout,
             run.retries,
             "y" if run.retries == 1 else "ies",
