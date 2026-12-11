@@ -1,8 +1,10 @@
 # One row per switch. Copy this file to inventory.csv and put in your own
 # addresses and the SNMP read-only community string.
-# vendor is cisco or aruba. port is optional and defaults to 161.
-name,host,vendor,community,port
+# platform is cisco, aruba-procurve or aruba-cx. Leave it blank and the tool
+# detects it from the switch's own description. port is optional (default 161).
+name,host,platform,community,port
 CORE-SW1,10.20.0.11,cisco,hotelro
-FLOOR2-SW,10.20.2.12,aruba,hotelro
-SPA-SW,10.20.3.13,aruba,hotelro
+FLOOR2-SW,10.20.2.12,aruba-procurve,hotelro
+SPA-SW,10.20.3.13,aruba-cx,hotelro
+BAR-SW,10.20.5.15,aruba-procurve,hotelro
 POOL-SW,10.20.4.14,cisco,hotelro
