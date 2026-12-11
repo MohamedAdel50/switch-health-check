@@ -117,8 +117,10 @@ class InventoryEntry:
     name: str
     host: str
     platform: str = ""
-    community: str = "public"
+    community: str = ""
     port: int = 161
+    credential: str = ""
+    credentials: object = None
 
     def __post_init__(self):
         self.platform = normalise_platform(self.platform)
@@ -128,6 +130,39 @@ class InventoryEntry:
             raise ValueError("every inventory row needs a name")
         if not self.host:
             raise ValueError("inventory row %r has no host" % self.name)
+
+    def client(self, timeout=2.0, retries=1):
+        """The SNMP client this row should use.
+
+        SNMPv3 (authPriv) whenever the row has v3 credentials. v2c only when the
+        row was given a community, which is the last-resort path.
+        """
+        from .credentials import CredentialError
+        from .snmpv3 import SnmpV3Client
+
+        credentials = self.credentials
+        if credentials is not None and getattr(credentials, "is_v3", False):
+            return SnmpV3Client(
+                self.host, credentials, self.port, timeout=timeout, retries=retries
+            )
+        community = self.community or getattr(credentials, "community", "") or ""
+        if not community:
+            raise CredentialError(
+                "switch %s has no credentials. Give it an SNMPv3 entry in the credentials "
+                "file (recommended), or a v2c community there as a last resort. A community "
+                "string never goes in the inventory CSV." % self.name
+            )
+        return SnmpClient(
+            host=self.host, community=community, port=self.port,
+            timeout=timeout, retries=retries,
+        )
+
+    def credential_label(self):
+        """A one-line description safe to print: never the passphrase."""
+        credentials = self.credentials
+        if credentials is None:
+            return "v2c, community ***" if self.community else "no credentials"
+        return credentials.redacted()
 
 
 def normalise_platform(value):
@@ -154,8 +189,27 @@ def detect_platform(sys_descr):
     return "", ""
 
 
-def load_inventory(path):
-    """Read the inventory CSV. Header required, # comments and blanks ignored."""
+def load_inventory(path, credentials=None):
+    """Read the inventory CSV. Header required, # comments and blanks ignored.
+
+    The CSV holds addresses only. Passphrases and communities come from the
+    credentials file, so a CSV with a secret column is refused outright.
+    """
+    from .credentials import (
+        CredentialError,
+        assert_usable,
+        credentials_for,
+        inventory_has_secrets,
+    )
+
+    secret_columns = inventory_has_secrets(path)
+    if secret_columns:
+        raise ValueError(
+            "inventory %s has the column(s) %s. Credentials never go in the inventory: "
+            "move them to the credentials file and keep only a credential name here."
+            % (path, ", ".join(secret_columns))
+        )
+    credentials = credentials or {}
     entries = []
     seen = set()
     with open(path, "r", encoding="utf-8-sig", newline="") as handle:
@@ -191,17 +245,28 @@ def load_inventory(path):
         if key in seen:
             raise ValueError("row %d (%s): %s:%d is listed twice" % (number, name, host, port))
         seen.add(key)
-        entries.append(
-            InventoryEntry(
-                name=name,
-                host=host,
-                platform=platform,
-                community=clean.get("community") or "public",
-                port=port,
-            )
+        credential_name = clean.get("credential", "") or clean.get("credential_name", "")
+        entry = InventoryEntry(
+            name=name,
+            host=host,
+            platform=platform,
+            community=clean.get("community", ""),
+            port=port,
+            credential=credential_name,
         )
+        entries.append(entry)
     if not entries:
         raise ValueError("inventory %s has no switch rows" % path)
+    for entry in entries:
+        found = credentials_for(entry.credential or entry.name, credentials)
+        if found is None:
+            raise CredentialError(
+                "row (%s): no credentials for it. Add an entry called %r to the "
+                "credentials file, or a \"*\" entry that covers every switch."
+                % (entry.name, entry.credential or entry.name)
+            )
+        assert_usable(found, entry.name)
+        entry.credentials = found
     return entries
 
 
@@ -272,7 +337,8 @@ class SwitchResult:
     host: str
     port_number: int
     vendor: str
-    community: str = "public"
+    community: str = ""
+    credential_label: str = ""
     platform: str = ""
     platform_detected: str = ""
     platform_source: str = ""
@@ -372,17 +438,17 @@ def poll_switch(entry, timeout=2.0, retries=1, reboot_hours=24.0, sample_seconds
         port_number=entry.port,
         vendor=entry.vendor,
         community=entry.community,
+        credential_label=entry.credential_label(),
         platform=entry.platform,
         sample_seconds=sample_seconds,
     )
     started = time.monotonic()
-    client = SnmpClient(
-        host=entry.host,
-        community=entry.community,
-        port=entry.port,
-        timeout=timeout,
-        retries=retries,
-    )
+    try:
+        client = entry.client(timeout=timeout, retries=retries)
+    except Exception as exc:
+        result.error = str(exc)
+        result.elapsed = time.monotonic() - started
+        return result
     try:
         scalars = client.get(
             [OIDS["sysDescr"], OIDS["sysUpTime"], OIDS["sysName"], OIDS["sysLocation"]]
@@ -597,7 +663,7 @@ class DeviceInfo:
     name: str
     host: str
     port_number: int = 161
-    community: str = "public"
+    community: str = ""
     reachable: bool = False
     error: str = ""
     sys_name: str = ""
@@ -749,13 +815,11 @@ def lookup_device(entry, timeout=2.0, retries=1, reboot_hours=24.0, sample_secon
         info.serial_source = NOT_REPORTED
         return info
 
-    client = SnmpClient(
-        host=entry.host,
-        community=entry.community,
-        port=entry.port,
-        timeout=timeout,
-        retries=retries,
-    )
+    try:
+        client = entry.client(timeout=timeout, retries=retries)
+    except Exception as exc:
+        info.notes.append(str(exc))
+        return info
     try:
         entries = read_entity(client)
     except SnmpError:
