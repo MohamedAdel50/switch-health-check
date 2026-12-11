@@ -1,0 +1,35 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit tests against the built-in simulator
+        run: python -m unittest discover -s tests -t . -v
+      - name: Run the tool end to end against the simulator
+        run: |
+          python -m swhealth --simulate --no-color --sample-errors 3 \
+            --csv report.csv --html report.html || test $? -eq 1
+          test -s report.csv
+          test -s report.html
+      - name: Upload the sample reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: sample-reports-python-${{ matrix.python }}
+          path: |
+            report.csv
+            report.html
