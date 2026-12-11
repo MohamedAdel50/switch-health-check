@@ -22,7 +22,7 @@ NEEDS ATTENTION (5)
 
 ## What you need
 
-- Python 3.9 or newer (`python --version`). Nothing to install with pip.
+- Python 3.10 or newer (`python --version`). Nothing to install with pip.
 - An SNMP **read-only** community string on the switches. On Cisco that is
   usually `snmp-server community <string> RO`; on Aruba it is the SNMPv1/v2c
   community under `snmp-server community <string> operator`.
@@ -112,8 +112,7 @@ only physical ports and LAGs are.
 ## Honest limits
 
 - **Never run against a real switch.** Everything in this repository was
-  tested against the built-in simulator, over real SNMP over real UDP, on
-  Python 3.9 and 3.12. It has not touched a Cisco or Aruba device. Expect a
+  tested against the built-in simulator, over real SNMP over real UDP. It has not touched a Cisco or Aruba device. Expect a
   first run on the real property to surface something: a community string, a
   VLAN, an ACL, an odd `ifIndex`. The simulator covers the protocol, not the
   hardware.
@@ -157,7 +156,7 @@ port, error counters that climb while the test watches, a recent reboot,
 inventory parsing and its error messages, console ordering, the CSV, and the
 HTML (self-contained, and escaping what a switch reports).
 
-GitHub Actions runs the same suite on every push on Python 3.9 and 3.12, then
+GitHub Actions runs the same suite on every push, on Python 3.12 and 3.13, then
 runs the tool end to end against the simulator and uploads the sample reports.
 
 ## Layout
