@@ -20,6 +20,56 @@ NEEDS ATTENTION (5)
   [!] SPA-SW         rebooted - uptime 3m 0s
 ```
 
+## Enable read-only SNMP on the switches (do this once)
+
+The tool needs nothing but a read-only SNMP v2c community string. These are the
+exact commands, in configuration mode.
+
+**Cisco IOS and IOS-XE** (Catalyst 2960, 3560, 9200, 9300):
+
+```
+conf t
+snmp-server community hotelro RO
+snmp-server location Server room rack 1
+snmp-server contact it@yourhotel
+end
+write memory
+```
+
+`RO` is read-only. Check it with `show snmp community`.
+
+**ArubaOS-Switch** (ProCurve 2530, 2920, 2930, 3810):
+
+```
+configure terminal
+snmp-server community "hotelro" operator
+snmp-server location "IDF floor 2"
+snmp-server contact "IT"
+write memory
+```
+
+`operator` is the read-only level; `manager` is read-write and the tool does
+not need it. The quotes are part of the syntax on this platform. Check it with
+`show snmp-server community`.
+
+**ArubaOS-CX** (6000, 6300, 8320):
+
+```
+configure terminal
+snmp-server community hotelro
+end
+write memory
+```
+
+On CX a community created this way is read-only. Check it with
+`show snmp-server community`.
+
+Then confirm from the laptop before running anything else:
+
+```
+python -m swhealth preflight --inventory inventory.csv
+```
+
 ## What you need
 
 - Python 3.10 or newer (`python --version`). Nothing to install with pip.
@@ -62,8 +112,14 @@ works as an email attachment or on a USB stick.
 python -m swhealth --inventory inventory.csv --html report.html --csv report.csv
 ```
 
-Inventory columns: `name`, `host`, `vendor` (`cisco` or `aruba`), `community`,
-and optional `port` (default 161). Lines starting with `#` are ignored.
+Inventory columns: `name`, `host`, `platform`, `community`, and optional `port`
+(default 161). Lines starting with `#` are ignored.
+
+`platform` is `cisco`, `aruba-procurve` (ArubaOS-Switch, the ProCurve line:
+2530, 2920, 2930, 3810) or `aruba-cx` (ArubaOS-CX: 6000, 6300, 8320). Leave it
+blank and the tool works it out from `sysDescr` and reports what it actually
+talked to. The older `vendor` column with `cisco` or `aruba` still works, and
+`aruba` means ArubaOS-Switch.
 
 ### Options
 
@@ -88,6 +144,39 @@ and optional `port` (default 161). Lines starting with `#` are ignored.
 
 That makes it usable from Task Scheduler: run it every morning, and let the
 exit code or the HTML file be the alert.
+
+## Check the switches before anything else (`preflight`)
+
+```
+python -m swhealth preflight --inventory inventory.csv
+```
+
+One line per switch: can it be reached, can its SNMP be read, and can the
+forwarding table the tool needs be read. A healthy property looks like this:
+
+```
+Preflight - 5 switch(es) from inventory.csv
+2026-12-11 21:20   SNMP v2c read-only
+
+  OK    CORE-SW1       10.20.0.11       cisco                          Q-BRIDGE dot1qTpFdbTable
+  OK    FLOOR2-SW      10.20.2.12       aruba-procurve                 Q-BRIDGE dot1qTpFdbTable
+  OK    SPA-SW         10.20.3.13       aruba-cx                       Q-BRIDGE dot1qTpFdbTable
+  OK    BAR-SW         10.20.5.15       aruba-procurve                 BRIDGE dot1dTpFdbTable
+  FAIL  POOL-SW        10.20.4.14       cisco                          no answer in 2s after 2 tries
+
+4 OK, 0 warning, 1 failed
+```
+
+- `OK` - SNMP answers and the forwarding table is readable, so `where` will work.
+- `WARN` - SNMP answers but no forwarding table came back, so `where` cannot
+  find ports on that switch.
+- `FAIL` - nothing answered. A wrong community string looks exactly like a dead
+  switch, so check the string, then the management VLAN, then the box.
+
+The platform column shows what was configured, or what was detected from the
+switch's own description when the column was left blank.
+
+Exit codes: `0` every switch is OK, `1` at least one warning or failure.
 
 ## Look up one device
 
@@ -145,6 +234,60 @@ usage error.
 A dead address costs a couple of seconds rather than a hung terminal: every
 probe has its own timeout and they run in parallel.
 
+## Where is this IP? (`where`)
+
+The question that comes up most often on a live network: someone hands you an
+address, or you find one in the logs, and you need to know what it is and which
+switch port it is plugged into.
+
+```
+python -m swhealth where 10.6.120.156 --inventory inventory.csv
+```
+
+The answer comes first, the evidence under it:
+
+```
+10.6.120.156 is IP camera   (strong)
+  serial      DS-2CD2143G0-I20190101AAWR    ENTITY-MIB entPhysicalSerialNum
+  model       DS-2CD2143G0-I                ENTITY-MIB entPhysicalModelName
+  on          FLOOR2-SW port 1/9 (link up)           "Elevator camera"
+  VLAN        VLAN 120 Guest-CCTV   (port PVID 120)
+  MAC         44:19:B6:1A:2B:3C              Hangzhou Hikvision - the local ARP table
+```
+
+How it gets there, in the same order a person would:
+
+1. **IP to MAC** from the local ARP table. When the device is on another
+   subnet, add `--router 10.6.120.1` and it reads the router's own ARP table
+   (`ipNetToMediaPhysAddress`) instead, and says which table it used.
+2. **MAC to switch port** by polling every switch in the inventory for its
+   forwarding table: `dot1qTpFdbTable` first, `dot1dTpFdbTable` when the switch
+   is too old for Q-BRIDGE. The bridge port is then mapped to its `ifIndex` and
+   its interface name through `dot1dBasePortIfIndex`, and the port's link state
+   is read from `ifOperStatus`.
+3. **VLAN** from the Q-BRIDGE tables: the VLAN the MAC is learned in, its name
+   from `dot1qVlanStaticName`, and the port's PVID from `dot1qPvid` when the
+   switch reports it.
+4. **The device itself**, from the same layers as `lookup`: SNMP identity,
+   model, serial, OUI vendor, open ports, and the one-line conclusion.
+
+If the MAC is not in any switch's table the report says so and says why: the
+device is behind an unmanaged switch or a wireless access point, the entry has
+aged out (five minutes on most switches), or the switches cannot be read over
+SNMP. It never fills the gap with a guess.
+
+Try the whole chain with no hardware:
+
+```
+python -m swhealth where CAM-LOBBY --simulate
+python -m swhealth where CORE-SW1 --simulate
+```
+
+Options: `--inventory`, `--router`, `--router-community`, `--community`,
+`--timeout`, `--retries`, `--no-color`.
+
+Exit codes: `0` the port was found, `1` it was not, `2` a usage error.
+
 ## What it reports
 
 Per switch: reachable or not, `sysName`, `sysDescr`, model, location, uptime,
@@ -198,6 +341,21 @@ only physical ports and LAGs are.
   because RTSP is open or the page says Hikvision; a printer because port 9100
   answers. When the evidence is thin the report says `unidentified` and lists
   what it did see. It never labels a device on a hunch.
+- **Forwarding tables differ by platform.** Cisco IOS and IOS-XE and
+  ArubaOS-CX answer Q-BRIDGE `dot1qTpFdbTable`. ArubaOS-Switch answers plain
+  BRIDGE `dot1dTpFdbTable` on many builds, which carries no VLAN number, so
+  `where` can name the port but not the VLAN on those. If a platform exposes
+  neither standard table, `--vendor-fdb-oid` lets you point at its own table;
+  the tool will not guess one.
+- **`where` needs every switch readable.** One switch that refuses SNMP can be
+  the switch the device is on. The report lists the switches it could not read
+  separately from the ones that answered and did not know the MAC.
+- **Forwarding tables are short-lived.** A quiet device drops out of the table
+  after about five minutes of silence, so a printer that is asleep may not be
+  found until it sends traffic again. Ping it and look again.
+- **Wireless clients appear on the access point's uplink port**, not on the
+  port of the AP's switch, because that is where their MAC is actually
+  learned. That is the truth of the network, not a bug in the tool.
 - **Interface names differ.** Cisco gives you `GigabitEthernet1/0/7` with
   `ifName` `Gi1/0/7`; ArubaOS-Switch gives `1/7`. The alias column is whatever
   the engineer typed into `ifAlias`, and some older ArubaOS builds have no
@@ -207,7 +365,7 @@ only physical ports and LAGs are.
 
 ## How it is tested
 
-57 unit tests, standard library `unittest`, no hardware:
+73 unit tests, standard library `unittest`, no hardware:
 
 ```
 python -m unittest discover -s tests -t . -v
@@ -222,7 +380,10 @@ HTML (self-contained, and escaping what a switch reports). For the lookup:
 MAC normalisation and OUI lookup, page-title cleaning, ENTITY-MIB chassis
 selection over a power supply, the "not reported" path, and the identification
 logic for a camera, a printer, an IP phone, a switch, a device with only SSH
-open, and a device that answered nothing at all.
+open, and a device that answered nothing at all. For `where`: the forwarding
+table suffix parsing, a MAC resolving to switch port, VLAN and PVID, an unknown
+MAC being reported as not found with its reason, the router-ARP path, and the
+whole command end to end in the simulator.
 
 GitHub Actions runs the same suite on every push, on Python 3.12 and 3.13, then
 runs the tool end to end against the simulator and uploads the sample reports.
@@ -235,8 +396,9 @@ swhealth/collect.py     inventory, polling, port state and the run model
 swhealth/report.py      console report, CSV, self-contained HTML
 swhealth/simulator.py   fake switches on real UDP sockets, plus the demo property
 swhealth/discover.py    what is this IP: ping, ports, MAC/OUI, web banner, verdict
+swhealth/trace.py       where is this IP: ARP, forwarding tables, bridge port, VLAN
 swhealth/__main__.py    command line
-tests/test_swhealth.py  57 tests, all against the simulator
+tests/test_swhealth.py  73 tests, all against the simulator
 docs/index.html         a sample HTML report, from a simulator run
 ```
 
