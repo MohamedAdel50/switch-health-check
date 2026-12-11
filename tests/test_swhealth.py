@@ -10,16 +10,20 @@ import csv
 import io
 import os
 import tempfile
+import time
 import unittest
 
 from swhealth import collect, report
 from swhealth.collect import (
     InventoryEntry,
     load_inventory,
+    lookup_device,
+    pick_chassis,
     poll_switch,
     run_checks,
     human_duration,
 )
+from swhealth.discover import clean_title, identify, investigate, normalise_mac, oui_vendor
 from swhealth.simulator import (
     ADMIN_DOWN,
     OPER_DOWN,
@@ -397,6 +401,189 @@ class CommandLineTests(unittest.TestCase):
             code = main(["--inventory", "/no/such/file.csv", "--no-color"])
         self.assertEqual(code, 2)
         self.assertIn("error:", error.getvalue())
+
+
+class LookupTests(unittest.TestCase):
+    def lookup(self, name, **kwargs):
+        network = default_lab()
+        with network:
+            row = [row for row in network.entries() if row["name"] == name][0]
+            return lookup_device(InventoryEntry(**row), timeout=0.5, retries=0, **kwargs)
+
+    def test_serial_and_model_come_from_the_entity_mib(self):
+        info = self.lookup("CORE-SW1")
+        self.assertTrue(info.reachable)
+        self.assertEqual(info.serial, "FOC2411X0AB")
+        self.assertEqual(info.serial_source, "ENTITY-MIB entPhysicalSerialNum")
+        self.assertEqual(info.model, "WS-C2960X-24TS-L")
+        self.assertEqual(info.model_source, "ENTITY-MIB entPhysicalModelName")
+        self.assertEqual(info.entity_entries, 2)
+        self.assertEqual(info.vendor, "cisco")
+        self.assertEqual(info.vendor_source, "sysDescr")
+        self.assertEqual(info.hardware_rev, "V03")
+        self.assertEqual(len(info.ports), 9)
+
+    def test_the_chassis_wins_over_a_power_supply_serial(self):
+        info = self.lookup("CORE-SW1")
+        self.assertFalse(info.serial.endswith("-PS1"))
+
+    def test_a_device_without_entity_mib_says_not_reported(self):
+        info = self.lookup("FLOOR2-SW")
+        self.assertEqual(info.serial, "not reported")
+        self.assertEqual(info.serial_source, "not reported")
+        self.assertEqual(info.model, "J9727A")
+        self.assertEqual(info.model_source, "sysDescr")
+        self.assertEqual(info.vendor, "aruba")
+        self.assertTrue(any("ENTITY-MIB" in note for note in info.notes))
+
+    def test_an_unreachable_device_is_a_clean_answer(self):
+        info = self.lookup("POOL-SW")
+        self.assertFalse(info.reachable)
+        self.assertIn("no answer", info.error)
+        self.assertEqual(info.serial, "not reported")
+        self.assertEqual(info.ports, [])
+
+    def test_chassis_selection_ignores_a_module(self):
+        entries = [
+            {"index": "1001", "class": 9, "contained": 1, "serial": "PSU-1", "model": "",
+             "name": "", "descr": "", "hardware": "", "software": "", "mfg": ""},
+            {"index": "1", "class": 3, "contained": 0, "serial": "CHASSIS", "model": "M",
+             "name": "", "descr": "", "hardware": "", "software": "", "mfg": ""},
+        ]
+        self.assertEqual(pick_chassis(entries)["serial"], "CHASSIS")
+
+    def test_console_lookup_reads_well(self):
+        info = self.lookup("FLOOR2-SW")
+        text = report.render_lookup(info, color=False, simulated=True)
+        self.assertTrue(all(ord(char) < 128 for char in text))
+        self.assertIn("serial        not reported", text)
+        self.assertIn("SIMULATOR RUN", text)
+        self.assertIn("INTERFACES", text)
+        self.assertIn("1/9", text)
+        self.assertNotIn("\033[", text)
+
+    def test_lookup_command_line_prints_the_serial(self):
+        from swhealth.__main__ import main
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = main(["lookup", "CORE-SW1", "--simulate", "--no-color"])
+        self.assertEqual(code, 0)
+        text = output.getvalue()
+        self.assertIn("FOC2411X0AB", text)
+        self.assertIn("WS-C2960X-24TS-L", text)
+
+    def test_unknown_simulated_device_name_lists_the_real_ones(self):
+        from swhealth.__main__ import main
+
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error):
+            code = main(["lookup", "NOPE", "--simulate"])
+        self.assertEqual(code, 2)
+        self.assertIn("CORE-SW1", error.getvalue())
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_a_known_mac_prefix_gives_a_vendor(self):
+        vendor, prefix = oui_vendor("3C:52:82:11:22:33")
+        self.assertEqual(vendor, "Hewlett Packard")
+        self.assertEqual(prefix, "3C5282")
+
+    def test_an_unknown_prefix_is_said_to_be_unknown_not_guessed(self):
+        vendor, prefix = oui_vendor("02:00:5E:00:53:01")
+        self.assertIsNone(vendor)
+        self.assertEqual(prefix, "02005E")
+
+    def test_mac_normalisation_handles_dashes_and_dots(self):
+        self.assertEqual(normalise_mac("3c-52-82-11-22-33"), "3C:52:82:11:22:33")
+        self.assertEqual(normalise_mac("3c5282.112233"), "3C:52:82:11:22:33")
+
+    def test_page_titles_are_cleaned(self):
+        self.assertEqual(clean_title("<html><TITLE>\n  Lobby   Camera </TITLE>"), "Lobby Camera")
+        self.assertEqual(clean_title("<html><body>no title here"), "")
+
+    def test_a_camera_is_recognised_from_rtsp_and_its_own_name(self):
+        verdict = identify({
+            "tcp": {80: True, 554: True, 8000: True},
+            "http": {80: {"status": 200, "server": "webs", "title": "Hikvision Network Camera - Login"}},
+            "mac_vendor": "Hangzhou Hikvision",
+        })
+        self.assertEqual(verdict["type"], "IP camera")
+        self.assertEqual(verdict["confidence"], "strong")
+        self.assertTrue(any("554" in reason for reason in verdict["reasons"]))
+
+    def test_a_printer_is_recognised_from_jetdirect(self):
+        verdict = identify({
+            "tcp": {80: True, 9100: True},
+            "http": {80: {"status": 200, "server": "HP-ChaiSOE/1.0", "title": "HP LaserJet MFP"}},
+        })
+        self.assertEqual(verdict["type"], "Network printer")
+        self.assertEqual(verdict["confidence"], "strong")
+
+    def test_an_ip_phone_is_recognised_from_sip(self):
+        verdict = identify({"tcp": {5060: True, 80: True}})
+        self.assertEqual(verdict["type"], "IP phone")
+        self.assertEqual(verdict["confidence"], "strong")
+
+    def test_a_switch_is_recognised_from_snmp(self):
+        verdict = identify({
+            "tcp": {},
+            "snmp": {"reachable": True, "sys_descr": "Cisco IOS Software, C2960X", "vendor": "cisco"},
+        })
+        self.assertEqual(verdict["type"], "Network switch")
+        self.assertEqual(verdict["confidence"], "strong")
+
+    def test_thin_evidence_is_reported_as_unidentified(self):
+        verdict = identify({"tcp": {22: True}, "alive": True})
+        self.assertEqual(verdict["type"], "unidentified")
+        self.assertEqual(verdict["confidence"], "thin")
+        self.assertTrue(verdict["reasons"])
+
+    def test_nothing_answered_is_unidentified_not_a_guess(self):
+        verdict = identify({"tcp": {22: False, 80: False, 443: False}, "alive": False})
+        self.assertEqual(verdict["type"], "unidentified")
+        self.assertTrue(any("nothing answered" in reason for reason in verdict["reasons"]))
+
+    def test_a_simulated_camera_end_to_end(self):
+        from swhealth.simulator import LookupLab
+
+        lab = LookupLab()
+        with lab:
+            target = lab.targets["CAM-LOBBY"]
+            entry = InventoryEntry(name="CAM-LOBBY", host=target["host"], community="public")
+            info = investigate(entry, timeout=0.4, retries=0,
+                               port_map=target["port_map"], simulate=True)
+        self.assertEqual(info.open_ports, [80, 554, 8000])
+        self.assertEqual(info.verdict["type"], "IP camera")
+        self.assertEqual(info.verdict["confidence"], "strong")
+        text = report.render_lookup(info, color=False)
+        self.assertIn("CONCLUSION", text)
+        self.assertIn("IP camera (strong)", text)
+        self.assertTrue(all(ord(char) < 128 for char in text))
+
+    def test_a_simulated_anonymous_device_stays_unidentified(self):
+        from swhealth.simulator import LookupLab
+
+        lab = LookupLab()
+        with lab:
+            target = lab.targets["UNKNOWN-DEVICE"]
+            entry = InventoryEntry(name="UNKNOWN-DEVICE", host=target["host"], community="public")
+            info = investigate(entry, timeout=0.4, retries=0,
+                               port_map=target["port_map"], simulate=True)
+        self.assertEqual(info.open_ports, [80])
+        self.assertEqual(info.verdict["type"], "unidentified")
+        text = report.render_lookup(info, color=False)
+        self.assertIn("unidentified (thin)", text)
+
+    def test_a_dead_address_comes_back_quickly(self):
+        started = time.monotonic()
+        info = investigate(
+            InventoryEntry(name="dead", host="192.0.2.1"),
+            timeout=0.3, retries=0, port_timeout=0.2, skip_snmp=True,
+        )
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 6.0)
+        self.assertEqual(info.verdict["type"], "unidentified")
 
 
 class HelperTests(unittest.TestCase):
