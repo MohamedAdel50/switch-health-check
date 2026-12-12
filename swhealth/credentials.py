@@ -273,8 +273,8 @@ def inventory_has_secrets(path):
 
 def example_inventory_row():
     return {
-        "name": "CORE-01",
-        "host": "192.0.2.11",
+        "name": "CORE-SW1",
+        "host": "10.20.0.11",
         "platform": "cisco",
-        "credential": "CORE-01",
+        "credential": "CORE-SW1",
     }
