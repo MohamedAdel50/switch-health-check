@@ -6,8 +6,8 @@
 # platform is cisco, aruba-procurve or aruba-cx. Leave it blank and the tool
 # detects it from the switch's own description. port is optional (default 161).
 name,host,platform,credential,port
-CORE-01,192.0.2.11,cisco,CORE-01
-ACC-02,192.0.2.12,aruba-procurve,ACC-02
-ACC-03,192.0.2.13,aruba-cx,ACC-03
-ACC-04,192.0.2.15,aruba-procurve,ACC-04
-ACC-05,192.0.2.14,cisco,ACC-05
+CORE-SW1,10.20.0.11,cisco,CORE-SW1
+FLOOR2-SW,10.20.2.12,aruba-procurve,FLOOR2-SW
+SPA-SW,10.20.3.13,aruba-cx,SPA-SW
+BAR-SW,10.20.5.15,aruba-procurve,BAR-SW
+POOL-SW,10.20.4.14,cisco,POOL-SW
