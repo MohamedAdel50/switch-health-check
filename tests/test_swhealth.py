@@ -132,7 +132,7 @@ class SimulatorProtocolTests(unittest.TestCase):
             core = network.entries("v2c")[0]
             with SnmpClient(core["host"], core["community"], core["port"], timeout=0.5, retries=0) as client:
                 varbinds = client.get(["1.3.6.1.2.1.1.5.0", "1.3.6.1.2.1.1.3.0"])
-            self.assertEqual(varbinds[0][2], "CORE-01")
+            self.assertEqual(varbinds[0][2], "CORE-SW1")
             self.assertIsInstance(varbinds[1][2], int)
             self.assertGreater(varbinds[1][2], 3_000_000)
 
@@ -157,7 +157,7 @@ class SimulatorProtocolTests(unittest.TestCase):
     def test_dead_switch_times_out(self):
         network = default_lab()
         with network:
-            pool = [row for row in network.entries("v2c") if row["name"] == "ACC-05"][0]
+            pool = [row for row in network.entries("v2c") if row["name"] == "POOL-SW"][0]
             client = SnmpClient(pool["host"], pool["community"], pool["port"], timeout=0.3, retries=0)
             with self.assertRaises(SnmpTimeout):
                 client.get(["1.3.6.1.2.1.1.5.0"])
@@ -185,55 +185,55 @@ class PollingTests(unittest.TestCase):
         self.assertEqual(len(run.switches), 5)
         self.assertEqual(
             [switch.name for switch in run.reachable],
-            ["CORE-01", "ACC-02", "ACC-03", "ACC-04"],
+            ["CORE-SW1", "FLOOR2-SW", "SPA-SW", "BAR-SW"],
         )
-        self.assertEqual([switch.name for switch in run.unreachable], ["ACC-05"])
-        self.assertIn("no answer", by_name(run, "ACC-05").error)
+        self.assertEqual([switch.name for switch in run.unreachable], ["POOL-SW"])
+        self.assertIn("no answer", by_name(run, "POOL-SW").error)
 
     def test_a_dead_switch_does_not_stop_the_others(self):
         run = poll_lab(jobs=4)
-        self.assertTrue(by_name(run, "CORE-01").reachable)
-        self.assertFalse(by_name(run, "ACC-05").reachable)
+        self.assertTrue(by_name(run, "CORE-SW1").reachable)
+        self.assertFalse(by_name(run, "POOL-SW").reachable)
 
     def test_uptime_and_model_are_read(self):
-        core = by_name(poll_lab(), "CORE-01")
+        core = by_name(poll_lab(), "CORE-SW1")
         expected = 45 * 24 * 3600 + 3 * 3600 + 12 * 60
         self.assertAlmostEqual(core.uptime_seconds, expected, delta=120)
         self.assertEqual(core.model, "C2960X")
-        self.assertEqual(core.sys_name, "CORE-01")
+        self.assertEqual(core.sys_name, "CORE-SW1")
 
     def test_link_down_port_is_found_and_disabled_ports_are_not_called_faults(self):
-        floor = by_name(poll_lab(), "ACC-02")
+        floor = by_name(poll_lab(), "FLOOR2-SW")
         self.assertEqual([port.name for port in floor.link_down_ports], ["1/6"])
         self.assertEqual(sorted(port.name for port in floor.disabled_ports), ["1/12", "1/5"])
         self.assertEqual(len(floor.up_ports), 9)
 
     def test_port_name_falls_back_to_ifdescr_when_the_switch_has_no_ifname(self):
-        floor = by_name(poll_lab(), "ACC-02")
+        floor = by_name(poll_lab(), "FLOOR2-SW")
         port = [item for item in floor.ports if item.index == 9][0]
         self.assertEqual(port.name, "1/9")
-        self.assertEqual(port.alias, "Camera - corridor")
+        self.assertEqual(port.alias, "Elevator camera")
 
     def test_error_ports_are_found_and_ranked(self):
-        floor = by_name(poll_lab(), "ACC-02")
+        floor = by_name(poll_lab(), "FLOOR2-SW")
         names = [port.name for port in floor.error_ports]
         self.assertEqual(names, ["1/7", "1/11"])
         self.assertEqual(floor.error_ports[1].total_errors, 42)
 
     def test_recent_reboot_is_flagged(self):
         run = poll_lab()
-        self.assertEqual([switch.name for switch in run.rebooted], ["ACC-03"])
+        self.assertEqual([switch.name for switch in run.rebooted], ["SPA-SW"])
         relaxed = poll_lab(reboot_hours=0.001)
         self.assertEqual(relaxed.rebooted, [])
 
     def test_sampling_shows_errors_arriving_now(self):
         run = poll_lab(sample_seconds=1.5)
-        floor = by_name(run, "ACC-02")
+        floor = by_name(run, "FLOOR2-SW")
         climbing = floor.climbing_ports
         self.assertEqual([port.name for port in climbing], ["1/7"])
         self.assertGreaterEqual(climbing[0].errors_in_sample, 10)
         self.assertEqual([(switch.name, port.name) for switch, port in run.climbing_ports],
-                         [("ACC-02", "1/7")])
+                         [("FLOOR2-SW", "1/7")])
 
     def test_parallel_polling_gives_the_same_answer(self):
         one = poll_lab(jobs=1)
@@ -263,21 +263,21 @@ class InventoryTests(unittest.TestCase):
         path = self.write(
             "# switches at the property\n"
             "name,host,platform,credential,port\n"
-            "CORE-01,192.0.2.11,cisco,CORE-01\n"
+            "CORE-SW1,10.20.0.11,cisco,CORE-SW1\n"
             "\n"
-            "ACC-02,192.0.2.12,aruba,ACC-02,1161\n"
+            "FLOOR2-SW,10.20.2.12,aruba,FLOOR2-SW,1161\n"
         )
         entries = load_inventory(path, self.credential_table())
         self.assertEqual(len(entries), 2)
         self.assertEqual(entries[0].port, 161)
-        self.assertEqual(entries[0].credential, "CORE-01")
+        self.assertEqual(entries[0].credential, "CORE-SW1")
         self.assertEqual(entries[0].credentials.username, "swhealth-ro")
         self.assertEqual(entries[1].port, 1161)
         self.assertEqual(entries[1].platform, "aruba-procurve")
 
     def test_a_community_column_in_the_inventory_is_refused(self):
         path = self.write(
-            "name,host,community\nCORE-01,192.0.2.11,example-community\n"
+            "name,host,community\nCORE-SW1,10.20.0.11,hotelro\n"
         )
         with self.assertRaises(ValueError) as caught:
             load_inventory(path, self.credential_table())
@@ -285,23 +285,23 @@ class InventoryTests(unittest.TestCase):
 
     def test_a_passphrase_column_in_the_inventory_is_refused(self):
         path = self.write(
-            "name,host,auth_passphrase\nCORE-01,192.0.2.11,secret-value\n"
+            "name,host,auth_passphrase\nCORE-SW1,10.20.0.11,secret-value\n"
         )
         with self.assertRaises(ValueError) as caught:
             load_inventory(path, self.credential_table())
         self.assertIn("auth_passphrase", str(caught.exception))
 
     def test_a_row_with_no_credentials_says_which_name_to_add(self):
-        path = self.write("name,host,platform\nGHOST-SW,192.0.2.99,cisco\n")
+        path = self.write("name,host,platform\nGHOST-SW,10.20.9.9,cisco\n")
         with self.assertRaises(CredentialError) as caught:
             load_inventory(path, {})
         self.assertIn("GHOST-SW", str(caught.exception))
 
     def credential_table(self):
         return {
-            "CORE-01": Credentials(username="swhealth-ro", auth_passphrase="lab-passphrase-1",
+            "CORE-SW1": Credentials(username="swhealth-ro", auth_passphrase="lab-passphrase-1",
                                     priv_passphrase="lab-passphrase-2", source="test"),
-            "ACC-02": Credentials(username="swhealth-ro", auth_passphrase="lab-passphrase-1",
+            "FLOOR2-SW": Credentials(username="swhealth-ro", auth_passphrase="lab-passphrase-1",
                                      priv_passphrase="lab-passphrase-2", source="test"),
         }
 
@@ -312,13 +312,13 @@ class InventoryTests(unittest.TestCase):
         self.assertIn("host", str(caught.exception))
 
     def test_an_unknown_platform_is_refused(self):
-        path = self.write("name,host,platform\nSW1,192.0.2.1,netgear\n")
+        path = self.write("name,host,platform\nSW1,10.0.0.1,netgear\n")
         with self.assertRaises(ValueError) as caught:
             load_inventory(path)
         self.assertIn("cisco", str(caught.exception))
 
     def test_the_same_address_twice_is_refused(self):
-        path = self.write("name,host,platform\nSW1,192.0.2.1,cisco\nSW2,192.0.2.1,aruba\n")
+        path = self.write("name,host,platform\nSW1,10.0.0.1,cisco\nSW2,10.0.0.1,aruba\n")
         with self.assertRaises(ValueError) as caught:
             load_inventory(path)
         self.assertIn("twice", str(caught.exception))
@@ -351,7 +351,7 @@ class ConsoleReportTests(unittest.TestCase):
         summary = self.text.index("SUMMARY")
         self.assertLess(attention, summary)
         self.assertLess(self.text.index("link down"), summary)
-        self.assertLess(self.text.index("ACC-05"), summary)
+        self.assertLess(self.text.index("POOL-SW"), summary)
 
     def test_the_faults_named_in_the_report_are_the_faults_found(self):
         self.assertIn("1/6", self.text)
@@ -392,8 +392,8 @@ class FileReportTests(unittest.TestCase):
         down = [row for row in rows if row["state"] == "link down"]
         self.assertEqual(len(down), 1)
         self.assertEqual(down[0]["port"], "1/6")
-        self.assertEqual(down[0]["switch"], "ACC-02")
-        unreachable = [row for row in rows if row["switch"] == "ACC-05"]
+        self.assertEqual(down[0]["switch"], "FLOOR2-SW")
+        unreachable = [row for row in rows if row["switch"] == "POOL-SW"]
         self.assertEqual(unreachable[0]["reachable"], "no")
 
     def test_html_is_self_contained_and_shows_the_faults(self):
@@ -401,9 +401,9 @@ class FileReportTests(unittest.TestCase):
         report.write_html(path, self.run)
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
-        self.assertIn("ACC-02", text)
-        self.assertIn("Camera - corridor", text)
-        self.assertIn("ACC-05", text)
+        self.assertIn("FLOOR2-SW", text)
+        self.assertIn("Elevator camera", text)
+        self.assertIn("POOL-SW", text)
         self.assertIn("Simulated run", text)
         self.assertNotIn("http://", text)
         self.assertNotIn("https://", text)
@@ -469,9 +469,9 @@ class LookupTests(unittest.TestCase):
             return lookup_device(InventoryEntry(**row), timeout=0.5, retries=0, **kwargs)
 
     def test_serial_and_model_come_from_the_entity_mib(self):
-        info = self.lookup("CORE-01")
+        info = self.lookup("CORE-SW1")
         self.assertTrue(info.reachable)
-        self.assertEqual(info.serial, "FOC0000X0AA")
+        self.assertEqual(info.serial, "FOC0000X0AB")
         self.assertEqual(info.serial_source, "ENTITY-MIB entPhysicalSerialNum")
         self.assertEqual(info.model, "WS-C2960X-24TS-L")
         self.assertEqual(info.model_source, "ENTITY-MIB entPhysicalModelName")
@@ -482,11 +482,11 @@ class LookupTests(unittest.TestCase):
         self.assertEqual(len(info.ports), 9)
 
     def test_the_chassis_wins_over_a_power_supply_serial(self):
-        info = self.lookup("CORE-01")
+        info = self.lookup("CORE-SW1")
         self.assertFalse(info.serial.endswith("-PS1"))
 
     def test_a_device_without_entity_mib_says_not_reported(self):
-        info = self.lookup("ACC-02")
+        info = self.lookup("FLOOR2-SW")
         self.assertEqual(info.serial, "not reported")
         self.assertEqual(info.serial_source, "not reported")
         self.assertEqual(info.model, "J9727A")
@@ -495,7 +495,7 @@ class LookupTests(unittest.TestCase):
         self.assertTrue(any("ENTITY-MIB" in note for note in info.notes))
 
     def test_an_unreachable_device_is_a_clean_answer(self):
-        info = self.lookup("ACC-05")
+        info = self.lookup("POOL-SW")
         self.assertFalse(info.reachable)
         self.assertIn("no answer", info.error)
         self.assertEqual(info.serial, "not reported")
@@ -511,7 +511,7 @@ class LookupTests(unittest.TestCase):
         self.assertEqual(pick_chassis(entries)["serial"], "CHASSIS")
 
     def test_console_lookup_reads_well(self):
-        info = self.lookup("ACC-02")
+        info = self.lookup("FLOOR2-SW")
         text = report.render_lookup(info, color=False, simulated=True)
         self.assertTrue(all(ord(char) < 128 for char in text))
         self.assertIn("serial        not reported", text)
@@ -525,10 +525,10 @@ class LookupTests(unittest.TestCase):
 
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            code = main(["lookup", "CORE-01", "--simulate", "--no-color"])
+            code = main(["lookup", "CORE-SW1", "--simulate", "--no-color"])
         self.assertEqual(code, 0)
         text = output.getvalue()
-        self.assertIn("FOC0000X0AA", text)
+        self.assertIn("FOC0000X0AB", text)
         self.assertIn("WS-C2960X-24TS-L", text)
 
     def test_unknown_simulated_device_name_lists_the_real_ones(self):
@@ -538,7 +538,7 @@ class LookupTests(unittest.TestCase):
         with contextlib.redirect_stderr(error):
             code = main(["lookup", "NOPE", "--simulate"])
         self.assertEqual(code, 2)
-        self.assertIn("CORE-01", error.getvalue())
+        self.assertIn("CORE-SW1", error.getvalue())
 
 
 class DiscoveryTests(unittest.TestCase):
@@ -649,16 +649,16 @@ class WhereTests(unittest.TestCase):
         network = default_lab()
         with network:
             entries = [InventoryEntry(**row) for row in network.entries()]
-            result = where("192.0.2.60", entries, mac_override="02005E005301",
+            result = where("10.6.120.156", entries, mac_override="4419B61A2B3C",
                            timeout=0.5, retries=0, identify_device=False)
         answer = result.answer
         self.assertIsNotNone(answer)
-        self.assertEqual(answer.switch, "ACC-02")
+        self.assertEqual(answer.switch, "FLOOR2-SW")
         self.assertEqual(answer.if_name, "1/9")
         self.assertTrue(answer.link_up)
-        self.assertEqual(answer.vlan_id, "90")
-        self.assertEqual(answer.vlan_name, "CCTV")
-        self.assertEqual(answer.pvid, "90")
+        self.assertEqual(answer.vlan_id, "120")
+        self.assertEqual(answer.vlan_name, "Guest-CCTV")
+        self.assertEqual(answer.pvid, "120")
         self.assertEqual(answer.status, "learned")
         self.assertEqual(answer.source, "Q-BRIDGE dot1qTpFdbTable")
 
@@ -666,41 +666,41 @@ class WhereTests(unittest.TestCase):
         network = default_lab()
         with network:
             entries = [InventoryEntry(**row) for row in network.entries()]
-            result = where("192.0.2.61", entries, mac_override="020000000001",
+            result = where("10.6.120.99", entries, mac_override="020000000001",
                            timeout=0.4, retries=0, identify_device=False)
         self.assertIsNone(result.answer)
         self.assertIn("not in the forwarding table", result.not_found_reason)
         self.assertIn("unmanaged switch", result.not_found_reason)
-        self.assertTrue(any("ACC-05" in error for error in result.errors))
+        self.assertTrue(any("POOL-SW" in error for error in result.errors))
 
     def test_the_router_arp_table_is_used_and_named(self):
         network = default_lab()
         with network:
             rows = network.entries()
-            core = [row for row in rows if row["name"] == "CORE-01"][0]
+            core = [row for row in rows if row["name"] == "CORE-SW1"][0]
             entries = [InventoryEntry(**row) for row in rows]
-            result = where("192.0.2.60", entries, router=core["host"],
+            result = where("10.6.120.156", entries, router=core["host"],
                            timeout=0.5, retries=0, identify_device=False)
-        self.assertEqual(result.mac, "02:00:5E:00:53:01")
+        self.assertEqual(result.mac, "44:19:B6:1A:2B:3C")
         self.assertIn("router", result.mac_source)
-        self.assertEqual(result.answer.switch, "ACC-02")
+        self.assertEqual(result.answer.switch, "FLOOR2-SW")
 
     def test_bridge_suffixes_are_parsed(self):
-        self.assertEqual(mac_from_oid_suffix("2.0.94.0.83.1"), "02005E005301")
-        self.assertEqual(mac_from_qbridge_suffix("120.2.0.94.0.83.1"), (120, "02005E005301"))
+        self.assertEqual(mac_from_oid_suffix("68.25.182.26.43.60"), "4419B61A2B3C")
+        self.assertEqual(mac_from_qbridge_suffix("120.68.25.182.26.43.60"), (120, "4419B61A2B3C"))
         self.assertEqual(mac_from_qbridge_suffix("nonsense"), ("", ""))
 
     def test_the_where_report_leads_with_the_answer(self):
         network = default_lab()
         with network:
             entries = [InventoryEntry(**row) for row in network.entries()]
-            result = where("192.0.2.60", entries, mac_override="02005E005301",
+            result = where("10.6.120.156", entries, mac_override="4419B61A2B3C",
                            timeout=0.5, retries=0, identify_device=False)
         text = report.render_where(result, color=False)
         first = text.splitlines()[0]
-        self.assertIn("192.0.2.60", first)
-        self.assertIn("ACC-02 port 1/9", text)
-        self.assertIn("VLAN 90 CCTV", text)
+        self.assertIn("10.6.120.156", first)
+        self.assertIn("FLOOR2-SW port 1/9", text)
+        self.assertIn("VLAN 120 Guest-CCTV", text)
         self.assertIn("EVIDENCE", text)
         self.assertTrue(all(ord(char) < 128 for char in text))
 
@@ -713,8 +713,8 @@ class WhereTests(unittest.TestCase):
         text = output.getvalue()
         self.assertEqual(code, 0)
         self.assertIn("IP camera", text)
-        self.assertIn("ACC-02 port 1/9", text)
-        self.assertIn("VLAN 90 CCTV", text)
+        self.assertIn("FLOOR2-SW port 1/9", text)
+        self.assertIn("VLAN 120 Guest-CCTV", text)
 
 
 class PlatformTests(unittest.TestCase):
@@ -743,10 +743,10 @@ class PlatformTests(unittest.TestCase):
             ]
             run = run_checks(entries, timeout=0.5, retries=0, inventory_label="lab")
         by = {switch.name: switch for switch in run.switches}
-        self.assertEqual(by["CORE-01"].platform_detected, "cisco")
-        self.assertEqual(by["CORE-01"].platform, "cisco")
-        self.assertEqual(by["ACC-03"].platform_detected, "aruba-cx")
-        self.assertIn("sysDescr", by["ACC-04"].platform_source)
+        self.assertEqual(by["CORE-SW1"].platform_detected, "cisco")
+        self.assertEqual(by["CORE-SW1"].platform, "cisco")
+        self.assertEqual(by["SPA-SW"].platform_detected, "aruba-cx")
+        self.assertIn("sysDescr", by["BAR-SW"].platform_source)
 
 
 class PreflightTests(unittest.TestCase):
@@ -758,24 +758,24 @@ class PreflightTests(unittest.TestCase):
 
     def test_a_healthy_switch_is_ok_and_names_its_table(self):
         rows = self.rows()
-        self.assertEqual(rows["CORE-01"].verdict, "OK")
-        self.assertEqual(rows["CORE-01"].fdb_table, "Q-BRIDGE dot1qTpFdbTable")
-        self.assertTrue(rows["CORE-01"].fdb_readable)
+        self.assertEqual(rows["CORE-SW1"].verdict, "OK")
+        self.assertEqual(rows["CORE-SW1"].fdb_table, "Q-BRIDGE dot1qTpFdbTable")
+        self.assertTrue(rows["CORE-SW1"].fdb_readable)
 
     def test_an_old_procurve_that_only_answers_dot1d_is_still_ok(self):
         rows = self.rows()
-        self.assertEqual(rows["ACC-04"].verdict, "OK")
-        self.assertEqual(rows["ACC-04"].fdb_table, "BRIDGE dot1dTpFdbTable")
+        self.assertEqual(rows["BAR-SW"].verdict, "OK")
+        self.assertEqual(rows["BAR-SW"].fdb_table, "BRIDGE dot1dTpFdbTable")
 
     def test_a_switch_with_no_forwarding_table_warns(self):
         rows = self.rows()
-        self.assertEqual(rows["ACC-03"].verdict, "WARN")
-        self.assertIn("no forwarding table", rows["ACC-03"].error)
+        self.assertEqual(rows["SPA-SW"].verdict, "WARN")
+        self.assertIn("no forwarding table", rows["SPA-SW"].error)
 
     def test_a_dead_switch_fails_with_a_reason(self):
         rows = self.rows()
-        self.assertEqual(rows["ACC-05"].verdict, "FAIL")
-        self.assertIn("no answer", rows["ACC-05"].error)
+        self.assertEqual(rows["POOL-SW"].verdict, "FAIL")
+        self.assertIn("no answer", rows["POOL-SW"].error)
 
     def test_the_preflight_command_reports_and_exits_non_zero(self):
         from swhealth.__main__ import main
@@ -792,9 +792,9 @@ class PreflightTests(unittest.TestCase):
         network = default_lab()
         with network:
             entries = [InventoryEntry(**row) for row in network.entries()]
-            result = where("192.0.2.65", entries, mac_override="AABBCC001122",
+            result = where("10.6.1.5", entries, mac_override="AABBCC001122",
                            timeout=0.4, retries=0, identify_device=False)
-        self.assertEqual(result.answer.switch, "ACC-04")
+        self.assertEqual(result.answer.switch, "BAR-SW")
         self.assertEqual(result.answer.if_name, "1/2")
         self.assertEqual(result.answer.source, "BRIDGE dot1dTpFdbTable")
         self.assertEqual(result.answer.vlan_id, "")
@@ -849,7 +849,7 @@ class SnmpV3Tests(unittest.TestCase):
             with entry.client(timeout=0.6, retries=0) as client:
                 scalars = client.get(["1.3.6.1.2.1.1.5.0"])
                 ports = client.walk_column("1.3.6.1.2.1.2.2.1.2")
-        self.assertEqual(scalars[0][2], "CORE-01")
+        self.assertEqual(scalars[0][2], "CORE-SW1")
         self.assertIn("GigabitEthernet1/0/1", ports.values())
 
     def test_the_whole_health_check_runs_over_v3(self):
@@ -920,7 +920,7 @@ class CredentialSafetyTests(unittest.TestCase):
     def test_placeholder_credentials_stop_the_run(self):
         table = load_credentials(os.path.join(self.root, "credentials.example.json"))
         with self.assertRaises(CredentialError) as caught:
-            assert_usable(table["CORE-01"], "CORE-01")
+            assert_usable(table["CORE-SW1"], "CORE-SW1")
         self.assertIn("placeholder", str(caught.exception))
 
     def test_the_example_file_is_allowed_even_though_git_tracks_it(self):
@@ -935,16 +935,16 @@ class CredentialSafetyTests(unittest.TestCase):
         subprocess.run(["git", "add", "credentials.example.json"], cwd=directory, check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         table = load_credentials(path)
-        self.assertIn("CORE-01", table)
+        self.assertIn("CORE-SW1", table)
         with self.assertRaises(CredentialError):
-            assert_usable(table["CORE-01"], "CORE-01")
+            assert_usable(table["CORE-SW1"], "CORE-SW1")
 
     def test_a_credentials_file_that_git_tracks_is_refused(self):
         directory = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, directory)
         path = os.path.join(directory, "snmp-credentials.json")
         with open(path, "w", encoding="utf-8") as handle:
-            handle.write('{"switches": {"CORE-01": {"username": "swhealth-ro"}}}')
+            handle.write('{"switches": {"CORE-SW1": {"username": "swhealth-ro"}}}')
         run = lambda *args: subprocess.run(args, cwd=directory, check=True,
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         run("git", "init", "-q")
@@ -961,14 +961,14 @@ class CredentialSafetyTests(unittest.TestCase):
         path = os.path.join(directory, "snmp-credentials.json")
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(
-                '{"switches": {"CORE-01": {"username": "swhealth-ro", '
+                '{"switches": {"CORE-SW1": {"username": "swhealth-ro", '
                 '"auth_passphrase": "a-real-passphrase", "priv_passphrase": "another-passphrase"}}}'
             )
         subprocess.run(["git", "init", "-q"], cwd=directory, check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         table = load_credentials(path)
-        self.assertEqual(table["CORE-01"].username, "swhealth-ro")
-        self.assertNotIn("a-real-passphrase", table["CORE-01"].redacted())
+        self.assertEqual(table["CORE-SW1"].username, "swhealth-ro")
+        self.assertNotIn("a-real-passphrase", table["CORE-SW1"].redacted())
 
     def test_an_unknown_security_level_is_refused(self):
         path = self.write(".json", '{"switches": {"SW1": {"security_level": "authMaybe"}}}')
@@ -1008,4 +1008,4 @@ class CredentialSafetyTests(unittest.TestCase):
             self.assertNotIn(credentials.auth_passphrase, text)
             self.assertNotIn(credentials.priv_passphrase, text)
         self.assertIn("authPriv", text)
-        self.assertEqual(code, 1)  # ACC-05 is the deliberately dead switch
+        self.assertEqual(code, 1)  # POOL-SW is the deliberately dead switch
