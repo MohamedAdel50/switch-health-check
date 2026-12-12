@@ -507,9 +507,10 @@ def render_preflight(rows, inventory="inventory.csv", color=False):
     )
     if fail:
         lines.append("")
-        lines.append("A failed switch cannot be read: check the community string, whether the")
-        lines.append("switch allows SNMP from this laptop, and that it is up. A wrong community")
-        lines.append("looks exactly like a dead switch.")
+        lines.append("A failed switch cannot be read: check the credentials (the SNMPv3 user")
+        lines.append("and passphrases, or a v2c community if that switch is on the last-resort")
+        lines.append("path), whether the switch allows SNMP from this laptop, and that it is")
+        lines.append("up. Wrong credentials look exactly like a dead switch.")
     if warn:
         lines.append("A warning means SNMP answers but the forwarding table did not, so `where`")
         lines.append("cannot find ports on that switch.")
