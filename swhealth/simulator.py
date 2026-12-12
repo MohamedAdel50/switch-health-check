@@ -724,8 +724,8 @@ def default_lab():
 
     core_ports = [
         SimulatedPort("GigabitEthernet1/0/1", "Uplink to router", speed_mbps=1000),
-        SimulatedPort("GigabitEthernet1/0/2", "Trunk to FLOOR2-SW", speed_mbps=1000),
-        SimulatedPort("GigabitEthernet1/0/3", "Trunk to SPA-SW", speed_mbps=1000),
+        SimulatedPort("GigabitEthernet1/0/2", "Trunk to ACC-02", speed_mbps=1000),
+        SimulatedPort("GigabitEthernet1/0/3", "Trunk to ACC-03", speed_mbps=1000),
         SimulatedPort("GigabitEthernet1/0/4", "Server - Opera Cloud", speed_mbps=1000),
         SimulatedPort("GigabitEthernet1/0/5", "NVR - CCTV", speed_mbps=1000),
         SimulatedPort("GigabitEthernet1/0/6", "Backup NAS", speed_mbps=1000),
@@ -743,7 +743,7 @@ def default_lab():
         SimulatedPort("1/6", "Housekeeping AP", admin=ADMIN_UP, oper=OPER_DOWN),
         SimulatedPort("1/7", "Meeting room AP", in_errors=1180, error_rate_per_second=12.0),
         SimulatedPort("1/8", "Kitchen printer"),
-        SimulatedPort("1/9", "Elevator camera"),
+        SimulatedPort("1/9", "Camera - corridor"),
         SimulatedPort("1/10", "Bar AP"),
         SimulatedPort("1/11", "Manager PC", in_errors=42),
         SimulatedPort("1/12", "Spare", admin=ADMIN_DOWN, oper=OPER_DOWN),
@@ -764,20 +764,20 @@ def default_lab():
     return SimulatedNetwork(
         [
             SimulatedSwitch(
-                "CORE-SW1",
+                "CORE-01",
                 vendor="cisco",
                 location="Server room - rack 1",
                 uptime_seconds=45 * 24 * 3600 + 3 * 3600 + 12 * 60,
                 ports=core_ports,
                 model_name="WS-C2960X-24TS-L",
-                serial="FOC2411X0AB",
-                arp_table={"10.6.120.156": "44:19:B6:1A:2B:3C"},
-                vlan_names={1: "MGMT", 20: "STAFF", 120: "Guest-CCTV"},
-                pvids={1: 1, 2: 20, 3: 20, 4: 20, 5: 120, 6: 20, 7: 20, 8: 20, 9: 20},
+                serial="FOC0000X0AA",
+                arp_table={"192.0.2.60": "02:00:5E:00:53:01"},
+                vlan_names={1: "MGMT", 20: "STAFF", 90: "CCTV"},
+                pvids={1: 1, 2: 20, 3: 20, 4: 20, 5: 90, 6: 20, 7: 20, 8: 20, 9: 20},
                 fdb=[("00:1B:78:AB:CD:EF", 4, 20)],
             ),
             SimulatedSwitch(
-                "FLOOR2-SW",
+                "ACC-02",
                 vendor="aruba",
                 sys_descr=(
                     "HP ProCurve J9727A 2920-24G Switch, revision WB.15.16.0008, "
@@ -792,17 +792,17 @@ def default_lab():
                 advertise_if_name=False,
                 advertise_if_alias=True,
                 expose_entity_mib=False,
-                vlan_names={1: "MGMT", 10: "GUEST-WIFI", 20: "STAFF", 120: "Guest-CCTV"},
+                vlan_names={1: "MGMT", 10: "GUEST-WIFI", 20: "STAFF", 90: "CCTV"},
                 pvids={1: 20, 2: 20, 3: 20, 4: 20, 5: 20, 6: 10, 7: 10, 8: 20,
-                       9: 120, 10: 10, 11: 20, 12: 20},
+                       9: 90, 10: 10, 11: 20, 12: 20},
                 fdb=[
-                    ("44:19:B6:1A:2B:3C", 9, 120),
+                    ("02:00:5E:00:53:01", 9, 90),
                     ("3C:52:82:11:22:33", 2, 20),
                     ("A4:C3:61:0F:8D:21", 7, 10),
                 ],
             ),
             SimulatedSwitch(
-                "SPA-SW",
+                "ACC-03",
                 vendor="aruba",
                 location="Spa - back office",
                 sys_descr=(
@@ -817,7 +817,7 @@ def default_lab():
                 expose_bridge_mib=False,
             ),
             SimulatedSwitch(
-                "BAR-SW",
+                "ACC-04",
                 vendor="aruba",
                 sys_descr=(
                     "HP ProCurve J9773A 2530-24G-PoE+-4SFP+ Switch, revision "
@@ -837,7 +837,7 @@ def default_lab():
                 fdb=[("AA:BB:CC:00:11:22", 2, 20)],
             ),
             SimulatedSwitch(
-                "POOL-SW",
+                "ACC-05",
                 vendor="cisco",
                 location="Pool technical room",
                 uptime_seconds=9 * 24 * 3600,
