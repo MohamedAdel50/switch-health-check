@@ -107,7 +107,7 @@ def build_lookup_parser():
     parser.add_argument(
         "--simulate",
         action="store_true",
-        help="look up a device on the built-in fake network, by name (for example CORE-01)",
+        help="look up a device on the built-in fake network, by name (for example CORE-SW1)",
     )
     parser.add_argument("--no-color", action="store_true", help="plain text output")
     return parser
@@ -274,7 +274,7 @@ def run_where(argv):
                 )
                 entries = [InventoryEntry(**row) for row in network.entries()]
                 result = where(
-                    "192.0.2.60", entries, mac_override="02005E005301",
+                    "10.6.120.156", entries, mac_override="4419B61A2B3C",
                     timeout=0.5, retries=0, simulate=True, identify_device=False,
                 )
                 result.identity = identity
