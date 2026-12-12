@@ -452,9 +452,9 @@ only physical ports and LAGs are.
 
 - **Never run against a real switch.** Everything in this repository was
   tested against the built-in simulator, over real SNMP over real UDP. It has not touched a Cisco or Aruba device. Expect a
-  first run on the real property to surface something: a community string, a
-  VLAN, an ACL, an odd `ifIndex`. The simulator covers the protocol, not the
-  hardware.
+  first run on the real property to surface something: a v3 user the switch
+  rejects, a VLAN, an ACL, an odd `ifIndex`. The simulator covers the
+  protocol, not the hardware.
 - **Error counters are totals since the switch last cleared them.** A switch up
   for two years with 40 old errors on a port is not the same as a port taking
   40 errors a minute. That is what `--sample-errors` is for: it shows what is
