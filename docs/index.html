@@ -57,15 +57,15 @@ footer { color: var(--muted); font-size: 12px; margin-top: 30px; border-top: 1px
 <div class="card warn"><div class="n">1</div><div class="l">recent reboots</div></div>
 </div>
 <section class="sw">
-<div class="sw-head"><h2>CORE-01</h2><span class="pill good">ok</span>
+<div class="sw-head"><h2>CORE-SW1</h2><span class="pill good">ok</span>
 <span class="meta">127.0.0.1:56697 &middot; cisco</span></div>
 <div class="meta">C2960X &middot; Server room - rack 1 &middot; uptime 45d 3h &middot; 7 of 9 physical ports up</div>
 <table><thead><tr><th>Port</th><th>Alias</th><th>Admin</th><th>State</th><th>Speed</th><th>Errors in / out</th><th>Total</th></tr></thead><tbody>
 <tr class="off"><td>GigabitEthernet1/0/7</td><td>Spare</td><td>down</td><td>disabled</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
 <tr class="off"><td>GigabitEthernet1/0/8</td><td>Spare</td><td>down</td><td>disabled</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
 <tr><td>GigabitEthernet1/0/1</td><td>Uplink to router</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
-<tr><td>GigabitEthernet1/0/2</td><td>Trunk to ACC-02</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
-<tr><td>GigabitEthernet1/0/3</td><td>Trunk to ACC-03</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr><td>GigabitEthernet1/0/2</td><td>Trunk to FLOOR2-SW</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
+<tr><td>GigabitEthernet1/0/3</td><td>Trunk to SPA-SW</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
 <tr><td>GigabitEthernet1/0/4</td><td>Server - Opera Cloud</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
 <tr><td>GigabitEthernet1/0/5</td><td>NVR - CCTV</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
 <tr><td>GigabitEthernet1/0/6</td><td>Backup NAS</td><td>up</td><td>up</td><td>1G</td><td class="num">0 / 0</td><td class="num">0</td></tr>
@@ -73,7 +73,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 30px; border-top: 1px
 </tbody></table>
 </section>
 <section class="sw">
-<div class="sw-head"><h2>ACC-02</h2><span class="pill bad">link down</span>
+<div class="sw-head"><h2>FLOOR2-SW</h2><span class="pill bad">link down</span>
 <span class="meta">127.0.0.1:53452 &middot; aruba-procurve</span></div>
 <div class="meta">J9727A &middot; IDF - floor 2 corridor &middot; uptime 112d 0h &middot; 9 of 12 physical ports up</div>
 <table><thead><tr><th>Port</th><th>Alias</th><th>Admin</th><th>State</th><th>Speed</th><th>Errors in / out</th><th>Total</th></tr></thead><tbody>
@@ -92,7 +92,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 30px; border-top: 1px
 </tbody></table>
 </section>
 <section class="sw">
-<div class="sw-head"><h2>ACC-03</h2><span class="pill warn">check</span>
+<div class="sw-head"><h2>SPA-SW</h2><span class="pill warn">check</span>
 <span class="meta">127.0.0.1:56767 &middot; aruba-cx</span></div>
 <div class="meta">FL &middot; Spa - back office &middot; uptime 3m 0s &middot; 3 of 4 physical ports up</div>
 <div class="banner" style="margin-top:10px">Up for only 3m 0s: this switch restarted recently.</div>
@@ -104,7 +104,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 30px; border-top: 1px
 </tbody></table>
 </section>
 <section class="sw">
-<div class="sw-head"><h2>ACC-04</h2><span class="pill good">ok</span>
+<div class="sw-head"><h2>BAR-SW</h2><span class="pill good">ok</span>
 <span class="meta">127.0.0.1:41713 &middot; aruba-procurve</span></div>
 <div class="meta">J9773A &middot; Bar - service corridor &middot; uptime 20d 0h &middot; 3 of 3 physical ports up</div>
 <table><thead><tr><th>Port</th><th>Alias</th><th>Admin</th><th>State</th><th>Speed</th><th>Errors in / out</th><th>Total</th></tr></thead><tbody>
@@ -114,7 +114,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 30px; border-top: 1px
 </tbody></table>
 </section>
 <section class="sw">
-<div class="sw-head"><h2>ACC-05</h2><span class="pill bad">unreachable</span>
+<div class="sw-head"><h2>POOL-SW</h2><span class="pill bad">unreachable</span>
 <span class="meta">127.0.0.1:57936 &middot; cisco</span></div>
 <p class="empty">Did not answer: no answer in 2s</p>
 </section>
