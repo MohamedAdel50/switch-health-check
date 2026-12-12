@@ -9,16 +9,28 @@ and a supervisor with a laptop. Python 3, standard library only, runs on
 Windows.
 
 ```
-Switch health check - 4 switch(es) from inventory.csv
-2026-12-11 21:02   timeout 2s   retries 1   SNMPv3 authPriv
+Switch health check - 5 switch(es) from the built-in simulator
+2026-12-12 11:41   timeout 2s   retries 1   SNMPv3 authPriv
+SIMULATOR RUN - every device below is fake, nothing on the network was touched
 
 NEEDS ATTENTION (5)
-  [!] ACC-05     unreachable - no answer in 2s after 2 tries
-  [!] ACC-02     1/9                   link down (admin up, oper down)  (Corridor camera)
-  [!] ACC-02     1/7                   1180 errors counted since last clear (in 1180 / out 0)  (Meeting room AP)
-  [!] ACC-02     1/7                   61 new errors in 5s  (Meeting room AP)
-  [!] ACC-03     rebooted - uptime 3m 0s
+  [!] POOL-SW        unreachable - no answer in 2s
+  [!] FLOOR2-SW      1/6                    link down (admin up, oper down)  (Housekeeping AP)
+  [!] FLOOR2-SW      1/7                    1186 errors counted since last clear (in 1186 / out 0)  (Meeting room AP)
+  [!] FLOOR2-SW      1/11                   42 errors counted since last clear (in 42 / out 0)  (Manager PC)
+  [!] SPA-SW         rebooted - uptime 3m 0s
+
+SUMMARY
+  switches   5 in the inventory, 4 answered, 1 did not
+  ports      28 physical, 22 up, 1 link down, 5 disabled
+  errors     2 port(s) with error counters, 0 climbing right now
+  reboots    1 switch(es) up less than a day
+  run took   4.0s
 ```
+
+That run is the built-in simulator, and the banner says so. Against your own
+inventory the report has the same shape with your switch names, over SNMPv3
+authPriv.
 
 ## Enable read-only SNMPv3 on the switches (do this once)
 
@@ -47,7 +59,7 @@ user and, on Cisco, an access list that limits it to your laptop.
 conf t
 snmp-server view SWHEALTH iso included
 snmp-server group SWHEALTH v3 priv read SWHEALTH access 90
-access-list 90 permit 192.0.2.50
+access-list 90 permit 10.20.0.50
 snmp-server user swhealth-ro SWHEALTH v3 auth sha AUTH-PASSPHRASE priv aes 128 PRIV-PASSPHRASE
 snmp-server location Server room rack 1
 snmp-server contact it@yourhotel
@@ -56,7 +68,7 @@ write memory
 ```
 
 `v3 priv` is authPriv: authentication and encryption. `read SWHEALTH` with the
-`iso` view is read-only for every object. Replace `192.0.2.50` with the
+`iso` view is read-only for every object. Replace `10.20.0.50` with the
 supervisor's laptop. Check it with `show snmp user` and `show snmp group`.
 
 **ArubaOS-Switch** (ProCurve 2530, 2920, 2930, 3810):
@@ -128,7 +140,7 @@ chat message.
 ```
 {
   "switches": {
-    "CORE-01": {
+    "CORE-SW1": {
       "username": "swhealth-ro",
       "security_level": "authPriv",
       "auth_protocol": "sha256",
@@ -284,13 +296,13 @@ forwarding table the tool needs be read. A healthy property looks like this:
 
 ```
 Preflight - 5 switch(es) from inventory.csv
-2026-12-11 21:20   SNMP v2c read-only
+2026-12-11 21:20   read-only SNMP
 
-  OK    CORE-01       192.0.2.11       cisco                          Q-BRIDGE dot1qTpFdbTable
-  OK    ACC-02        192.0.2.12       aruba-procurve                 Q-BRIDGE dot1qTpFdbTable
-  OK    ACC-03        192.0.2.13       aruba-cx                       Q-BRIDGE dot1qTpFdbTable
-  OK    ACC-04        192.0.2.15       aruba-procurve                 BRIDGE dot1dTpFdbTable
-  FAIL  ACC-05        192.0.2.14       cisco                          no answer in 2s after 2 tries
+  OK    CORE-SW1       10.20.0.11       cisco                          Q-BRIDGE dot1qTpFdbTable
+  OK    FLOOR2-SW      10.20.2.12       aruba-procurve                 Q-BRIDGE dot1qTpFdbTable
+  OK    SPA-SW         10.20.3.13       aruba-cx                       Q-BRIDGE dot1qTpFdbTable
+  OK    BAR-SW         10.20.5.15       aruba-procurve                 BRIDGE dot1dTpFdbTable
+  FAIL  POOL-SW        10.20.4.14       cisco                          no answer in 2s after 2 tries
 
 4 OK, 0 warning, 1 failed
 ```
@@ -298,8 +310,8 @@ Preflight - 5 switch(es) from inventory.csv
 - `OK` - SNMP answers and the forwarding table is readable, so `where` will work.
 - `WARN` - SNMP answers but no forwarding table came back, so `where` cannot
   find ports on that switch.
-- `FAIL` - nothing answered. A wrong community string looks exactly like a dead
-  switch, so check the string, then the management VLAN, then the box.
+- `FAIL` - nothing answered. Wrong credentials look exactly like a dead switch,
+  so run `check-creds` first, then check the management VLAN, then the box.
 
 The platform column shows what was configured, or what was detected from the
 switch's own description when the column was left blank.
@@ -311,7 +323,7 @@ Exit codes: `0` every switch is OK, `1` at least one warning or failure.
 When you have an address and do not know what is on it, skip the inventory:
 
 ```
-python -m swhealth lookup 192.0.2.11 --credentials snmp-credentials.json
+python -m swhealth lookup 10.20.0.11 --credentials snmp-credentials.json
 ```
 
 It works down a list of layers and stops as soon as something identifies the
@@ -347,7 +359,7 @@ switch keeps its own identity:
 Three simulated devices, no hardware needed:
 
 ```
-python -m swhealth lookup CORE-01 --simulate
+python -m swhealth lookup CORE-SW1 --simulate
 python -m swhealth lookup CAM-LOBBY --simulate
 python -m swhealth lookup UNKNOWN-DEVICE --simulate
 ```
@@ -369,24 +381,24 @@ address, or you find one in the logs, and you need to know what it is and which
 switch port it is plugged into.
 
 ```
-python -m swhealth where 192.0.2.60 --inventory inventory.csv
+python -m swhealth where 10.6.120.156 --inventory inventory.csv
 ```
 
 The answer comes first, the evidence under it:
 
 ```
-192.0.2.60 is IP camera   (strong)
-  serial      EXAMPLE-CAM-0001               ENTITY-MIB entPhysicalSerialNum
-  model       EXAMPLE-CAM-4MP                ENTITY-MIB entPhysicalModelName
-  on          ACC-02 port 1/9 (link up)      "Camera - corridor"
-  VLAN        VLAN 90 CCTV   (port PVID 90)
-  MAC         02:00:5E:00:53:01              locally administered address, from the local ARP table
+10.6.120.156 is IP camera   (strong)
+  serial      DS-2CD2143G0-I20190101AAWR    ENTITY-MIB entPhysicalSerialNum
+  model       DS-2CD2143G0-I                ENTITY-MIB entPhysicalModelName
+  on          FLOOR2-SW port 1/9 (link up)           "Elevator camera"
+  VLAN        VLAN 120 Guest-CCTV   (port PVID 120)
+  MAC         44:19:B6:1A:2B:3C              Hangzhou Hikvision - the local ARP table
 ```
 
 How it gets there, in the same order a person would:
 
 1. **IP to MAC** from the local ARP table. When the device is on another
-   subnet, add `--router 192.0.2.1` and it reads the router's own ARP table
+   subnet, add `--router 10.6.120.1` and it reads the router's own ARP table
    (`ipNetToMediaPhysAddress`) instead, and says which table it used.
 2. **MAC to switch port** by polling every switch in the inventory for its
    forwarding table: `dot1qTpFdbTable` first, `dot1dTpFdbTable` when the switch
@@ -408,7 +420,7 @@ Try the whole chain with no hardware:
 
 ```
 python -m swhealth where CAM-LOBBY --simulate
-python -m swhealth where CORE-01 --simulate
+python -m swhealth where CORE-SW1 --simulate
 ```
 
 Options: `--inventory`, `--credentials`, `--router`,
@@ -455,9 +467,20 @@ only physical ports and LAGs are.
   getting them wrong is worse than not having them.
 - **It does not find switches.** You give it the inventory. If a switch is
   missing from the CSV, the report is happy and wrong.
-- **v2c is cleartext.** On a switch that only speaks v2c, the shared string
-  travels unencrypted. Keep management on its own VLAN, and do not reuse a
-  password. SNMPv3 is not implemented.
+- **v2c is cleartext when you use it.** SNMPv3 authPriv is what this tool is
+  built for and what the enable section sets up. v2c exists only for a switch
+  whose firmware cannot do v3: its one shared string travels unencrypted, so
+  keep it on the management VLAN and never reuse a password.
+- **No SNMPv1.** v2c and v3 only. A device that answers nothing but v1 (very old
+  firmware) cannot be read, and the report will call it unreachable.
+- **SNMPv3 support stops at the standard.** USM with MD5, SHA-1 or SHA-256
+  authentication and AES-128 privacy, authPriv or below. There is no DES
+  privacy, no SHA-512, no AES-192 or AES-256, no SNMPv3 over IPv6, and no traps
+  or informs. What the tool can read is decided by the switch's own view and
+  access list; the tool does not configure them.
+- **The tool cannot create or change the SNMPv3 user.** The enable commands in
+  this README are text for an engineer to run on the switch. The tool only
+  reads, and it cannot tell you a passphrase is wrong until it tries it.
 - **No history.** Each run is a snapshot. For trending and alerting, point
   Checkmk or Zabbix at the same switches; this tool is for the five-minute
   morning check, not for replacing a monitoring server.
